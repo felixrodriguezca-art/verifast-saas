@@ -538,13 +538,37 @@
       const params = new URLSearchParams(window.location.search);
       const token = (params.get('unlocked') || '').trim().toUpperCase();
       if (VALID_TOKEN_HASHES.has(token)) {
+        // Si Stripe redirige al subdominio de Render, redirigir al dominio oficial verifast.es para activar ahí la licencia
+        if (window.location.hostname === 'verifast-es.onrender.com') {
+          window.location.replace('https://verifast.es/?unlocked=' + encodeURIComponent(token));
+          return;
+        }
         isProUnlocked = true;
         activePlanLabel = getPlanLabelFromToken(token);
         localStorage.setItem('verifast_pro_unlocked', 'true');
         localStorage.setItem('verifast_plan_label', activePlanLabel);
         window.history.replaceState({}, document.title, window.location.pathname);
+        window.addEventListener('DOMContentLoaded', () => {
+          updateCreditsUI();
+          const status = document.getElementById('uploadStatus');
+          if (status) {
+            status.classList.remove('hidden');
+            status.textContent = `🎉 ¡Pago confirmado y licencia activada! (Tu clave de respaldo para otros equipos es: ${token}). Ya puedes descargar tu Excel AEAT sin límites.`;
+          }
+        });
+      } else {
+        window.addEventListener('DOMContentLoaded', () => updateCreditsUI());
       }
-      window.addEventListener('DOMContentLoaded', () => updateCreditsUI());
+
+      // Sincronización en vivo entre pestañas (si pagó en la pestaña nueva de Stripe, desbloquea la pestaña original al instante)
+      window.addEventListener('storage', (e) => {
+        if (e.key === 'verifast_pro_unlocked' && e.newValue === 'true') {
+          isProUnlocked = true;
+          activePlanLabel = localStorage.getItem('verifast_plan_label') || '★ LICENCIA PRO ACTIVA';
+          updateCreditsUI();
+          closePaywallModal();
+        }
+      });
     })();
 
     function switchTab(tab) {
