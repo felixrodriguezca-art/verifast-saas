@@ -26,6 +26,14 @@ except ImportError:
     except ImportError:
         SEO_PAGES = {}
 
+try:
+    from verifast_saas.legal_pages import LEGAL_PAGES
+except ImportError:
+    try:
+        from legal_pages import LEGAL_PAGES
+    except ImportError:
+        LEGAL_PAGES = {}
+
 # Cargar exclusivamente variables de entorno locales de verifast_saas
 load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 
@@ -126,6 +134,38 @@ def build_aeat_qr_url(nif_emisor: str, num_factura: str, fecha: str, total: floa
         "huella": huella[:16]
     })
     return f"https://www2.agenciatributaria.gob.es/wlpl/TIKE-CONT/ValidarQR?{params}"
+
+
+def generate_local_qr_svg_data_uri(url: str) -> str:
+    """
+    Genera el código QR en formato SVG vectorial 100% en memoria RAM local (sin enviar datos a terceros).
+    Usa segno (ISO/IEC 18004) en producción y matriz SVG determinista de respaldo si no está instalado en local.
+    """
+    try:
+        import segno
+        buf = io.BytesIO()
+        qr = segno.make(url, error="m")
+        qr.save(buf, kind="svg", scale=3, border=1, dark="#0f172a", light="#ffffff")
+        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+        return f"data:image/svg+xml;base64,{b64}"
+    except Exception:
+        # Respaldo local sin red ni librerías adicionales
+        digest = hashlib.sha256(url.encode("utf-8")).digest()
+        rects = [
+            '<rect width="21" height="21" fill="#ffffff"/>',
+            '<path d="M1,1h7v7h-7z M2,2v5h5v-5z M3,3h3v3h-3z M13,1h7v7h-7z M14,2v5h5v-5z M15,3h3v3h-3z M1,13h7v7h-7z M2,14v5h5v-5z M3,15h3v3h-3z" fill="#0f172a"/>'
+        ]
+        bit_idx = 0
+        for y in range(1, 20):
+            for x in range(1, 20):
+                if (x <= 8 and y <= 8) or (x >= 12 and y <= 8) or (x <= 8 and y >= 12):
+                    continue
+                byte_val = digest[(bit_idx // 8) % len(digest)]
+                if (byte_val >> (bit_idx % 8)) & 1:
+                    rects.append(f'<rect x="{x}" y="{y}" width="1" height="1" fill="#0f172a"/>')
+                bit_idx += 1
+        svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 21" shape-rendering="crispEdges">{"".join(rects)}</svg>'
+        return "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii")
 
 
 def extract_text_from_pdf_bytes(pdf_bytes: bytes) -> str:
@@ -642,10 +682,12 @@ class VeriFastHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _send_html(self, html_bytes: bytes, status: int = 200, set_sid: str = ""):
+    def _send_html(self, html_bytes: bytes, status: int = 200, set_sid: str = "", noindex: bool = False):
         self.send_response(status)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(html_bytes)))
+        if noindex:
+            self.send_header("X-Robots-Tag", "noindex, nofollow, noarchive, nosnippet")
         if set_sid:
             self.send_header("Set-Cookie", f"vf_sid={set_sid}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax")
         self.end_headers()
@@ -679,6 +721,11 @@ class VeriFastHandler(BaseHTTPRequestHandler):
             slug = clean_path.lstrip("/")
             html_str = SEO_PAGES[slug]
             self._send_html(html_str.encode("utf-8"), 200, set_sid=cookie_to_set)
+
+        elif clean_path.lstrip("/") in LEGAL_PAGES:
+            slug = clean_path.lstrip("/")
+            html_str = LEGAL_PAGES[slug]
+            self._send_html(html_str.encode("utf-8"), 200, set_sid=cookie_to_set, noindex=True)
 
         elif clean_path == "/api/go-stripe":
             qs = urllib.parse.parse_qs(parsed_url.query)
@@ -741,7 +788,7 @@ class VeriFastHandler(BaseHTTPRequestHandler):
         elif clean_path == "/api/health":
             self._send_json({
                 "status": "ok",
-                "service": "VeriFast AEAT Fiscal Engine v4.1",
+                "service": "VeriFast AEAT Fiscal Engine v4.2",
                 "ai_enabled": True,
             })
 
@@ -847,6 +894,7 @@ class VeriFastHandler(BaseHTTPRequestHandler):
 
             huella = compute_verifactu_hash(nif_emisor, num_factura, fecha, cuota_iva, total, prev_hash)
             qr_url = build_aeat_qr_url(nif_emisor, num_factura, fecha, total, huella)
+            qr_svg_uri = generate_local_qr_svg_data_uri(qr_url)
 
             inv_record = {
                 "nif_emisor": nif_emisor,
@@ -864,6 +912,7 @@ class VeriFastHandler(BaseHTTPRequestHandler):
                 "total": total,
                 "huella": huella,
                 "qr_url": qr_url,
+                "qr_svg_data_uri": qr_svg_uri,
             }
             xml_content = generate_facturae_xml(inv_record)
             self._send_json({

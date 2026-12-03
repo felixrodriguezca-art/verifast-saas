@@ -144,7 +144,14 @@ def _render_seo_template(
       <a href="/generador-qr-verifactu-gratis" class="hover:text-emerald-400">Generador QR VeriFactu</a> ·
       <a href="/libro-registro-facturas-recibidas-excel" class="hover:text-emerald-400">Libro Registro Facturas Recibidas</a>
     </div>
-    <div>VeriFast.es © 2026 · Software de Automatización Fiscal España · Soporte: info@verifast.es</div>
+    <div class="flex flex-wrap items-center justify-center gap-4 text-slate-400">
+      <a href="/aviso-legal" rel="nofollow" class="hover:text-emerald-400 underline">Aviso Legal</a> ·
+      <a href="/privacidad" rel="nofollow" class="hover:text-emerald-400 underline">Política de Privacidad</a> ·
+      <a href="/terminos" rel="nofollow" class="hover:text-emerald-400 underline">Términos y Condiciones</a> ·
+      <a href="/cookies" rel="nofollow" class="hover:text-emerald-400 underline">Política de Cookies</a> ·
+      <a href="mailto:info@verifast.es" class="hover:text-emerald-400">Soporte: info@verifast.es</a>
+    </div>
+    <div>VeriFast.es © 2026 · Software de Automatización Fiscal España</div>
   </footer>
 </body>
 </html>"""
