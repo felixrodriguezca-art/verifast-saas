@@ -741,7 +741,7 @@ class VeriFastHandler(BaseHTTPRequestHandler):
         elif clean_path == "/api/health":
             self._send_json({
                 "status": "ok",
-                "service": "VeriFast AEAT Fiscal Engine v4",
+                "service": "VeriFast AEAT Fiscal Engine v4.1",
                 "ai_enabled": True,
             })
 

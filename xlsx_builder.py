@@ -145,6 +145,13 @@ def build_aeat_xlsx(invoices: list, is_free_sample: bool = False) -> bytes:
     for i, inv in enumerate(invoices):
         r = start_data_row + i
         fecha_raw = str(inv.get("fecha", ""))
+        b_inv = float(inv.get("base_imponible", 0.0))
+        t_iva_inv = int(inv.get("tipo_iva", 21))
+        c_iva_inv = float(inv.get("cuota_iva", 0.0))
+        t_irpf_inv = int(inv.get("tipo_irpf", 0))
+        c_irpf_inv = float(inv.get("cuota_irpf", 0.0))
+        tot_inv = float(inv.get("total", 0.0))
+
         row_xml = f'<row r="{r}" ht="20" customHeight="1">'
         row_xml += cell_int(r, 1, i + 1, style=7)
         row_xml += cell_str(r, 2, _quarter_from_date(fecha_raw), style=5)
@@ -153,33 +160,44 @@ def build_aeat_xlsx(invoices: list, is_free_sample: bool = False) -> bytes:
         row_xml += cell_str(r, 5, inv.get("nif", ""), style=5)
         row_xml += cell_str(r, 6, inv.get("proveedor", ""), style=4)
         row_xml += cell_str(r, 7, inv.get("concepto", "Gastos de explotación (629)"), style=4)
-        row_xml += cell_num(r, 8, float(inv.get("base_imponible", 0.0)), style=6)
-        row_xml += cell_int(r, 9, int(inv.get("tipo_iva", 21)), style=7)
-        row_xml += cell_num(r, 10, float(inv.get("cuota_iva", 0.0)), style=6)
-        row_xml += cell_int(r, 11, int(inv.get("tipo_irpf", 0)), style=7)
-        row_xml += cell_num(r, 12, float(inv.get("cuota_irpf", 0.0)), style=6)
-        row_xml += cell_num(r, 13, float(inv.get("total", 0.0)), style=6)
+        row_xml += cell_num(r, 8, b_inv, style=6)
+        row_xml += cell_int(r, 9, t_iva_inv, style=7)
+        row_xml += cell_formula(r, 10, f"ROUND(H{r}*I{r}/100,2)", c_iva_inv, style=6)
+        row_xml += cell_int(r, 11, t_irpf_inv, style=7)
+        row_xml += cell_formula(r, 12, f"ROUND(H{r}*K{r}/100,2)", c_irpf_inv, style=6)
+        row_xml += cell_formula(r, 13, f"ROUND(H{r}+J{r}-L{r},2)", tot_inv, style=6)
         row_xml += cell_str(r, 14, inv.get("huella_verifactu", ""), style=4)
         row_xml += "</row>"
         sheet1_rows.append(row_xml)
 
+    if not invoices:
+        # Fila vacía base para mantener referencias válidas en fórmulas de la Hoja 2
+        empty_xml = f'<row r="{start_data_row}" ht="20" customHeight="1">'
+        empty_xml += cell_num(start_data_row, 8, 0.0, style=6)
+        empty_xml += cell_int(start_data_row, 9, 21, style=7)
+        empty_xml += cell_num(start_data_row, 10, 0.0, style=6)
+        empty_xml += cell_int(start_data_row, 11, 0, style=7)
+        empty_xml += cell_num(start_data_row, 12, 0.0, style=6)
+        empty_xml += cell_num(start_data_row, 13, 0.0, style=6)
+        empty_xml += "</row>"
+        sheet1_rows.append(empty_xml)
+
     end_data_row = max(start_data_row, start_data_row + len(invoices) - 1)
     tot_row = end_data_row + 1
 
-    if invoices:
-        tot_xml = f'<row r="{tot_row}" ht="24" customHeight="1">'
-        for c in range(1, 7):
-            tot_xml += cell_str(tot_row, c, "", style=8)
-        tot_xml += cell_str(tot_row, 7, "TOTALES ACUMULADOS TRIMESTRE:", style=8)
-        tot_xml += cell_formula(tot_row, 8, f"SUM(H{start_data_row}:H{end_data_row})", total_base, style=9)
-        tot_xml += cell_str(tot_row, 9, "", style=8)
-        tot_xml += cell_formula(tot_row, 10, f"SUM(J{start_data_row}:J{end_data_row})", total_iva, style=9)
-        tot_xml += cell_str(tot_row, 11, "", style=8)
-        tot_xml += cell_formula(tot_row, 12, f"SUM(L{start_data_row}:L{end_data_row})", total_irpf, style=9)
-        tot_xml += cell_formula(tot_row, 13, f"SUM(M{start_data_row}:M{end_data_row})", total_gross, style=9)
-        tot_xml += cell_str(tot_row, 14, f"{len(invoices)} facturas verificadas", style=8)
-        tot_xml += "</row>"
-        sheet1_rows.append(tot_xml)
+    tot_xml = f'<row r="{tot_row}" ht="24" customHeight="1">'
+    for c in range(1, 7):
+        tot_xml += cell_str(tot_row, c, "", style=8)
+    tot_xml += cell_str(tot_row, 7, "TOTALES ACUMULADOS TRIMESTRE:", style=8)
+    tot_xml += cell_formula(tot_row, 8, f"SUM(H{start_data_row}:H{end_data_row})", total_base, style=9)
+    tot_xml += cell_str(tot_row, 9, "", style=8)
+    tot_xml += cell_formula(tot_row, 10, f"SUM(J{start_data_row}:J{end_data_row})", total_iva, style=9)
+    tot_xml += cell_str(tot_row, 11, "", style=8)
+    tot_xml += cell_formula(tot_row, 12, f"SUM(L{start_data_row}:L{end_data_row})", total_irpf, style=9)
+    tot_xml += cell_formula(tot_row, 13, f"SUM(M{start_data_row}:M{end_data_row})", total_gross, style=9)
+    tot_xml += cell_str(tot_row, 14, f"{len(invoices)} facturas verificadas", style=8)
+    tot_xml += "</row>"
+    sheet1_rows.append(tot_xml)
 
     s1_merges = ['<mergeCell ref="A1:N1"/>', '<mergeCell ref="A2:N2"/>']
     if is_free_sample:
@@ -243,52 +261,57 @@ def build_aeat_xlsx(invoices: list, is_free_sample: bool = False) -> bytes:
         + "</row>"
     )
 
+    s1_ref = "'1. Libro Registro AEAT'"
     summary_items = [
-        ("Modelo 303 (IVA)", "Operaciones interiores corrientes al tipo general", "General (21%)", by_vat[21]["base"], by_vat[21]["cuota"]),
-        ("Modelo 303 (IVA)", "Operaciones interiores corrientes al tipo reducido", "Reducido (10%)", by_vat[10]["base"], by_vat[10]["cuota"]),
-        ("Modelo 303 (IVA)", "Operaciones interiores corrientes al tipo superreducido", "Superreducido (4%)", by_vat[4]["base"], by_vat[4]["cuota"]),
-        ("Modelo 303 (IVA)", "Operaciones exentas o sujetas al 0%", "Exento (0%)", by_vat[0]["base"], 0.0),
+        ("Modelo 303 (IVA)", "Operaciones interiores corrientes al tipo general", "General (21%)", 21, by_vat[21]["base"], by_vat[21]["cuota"]),
+        ("Modelo 303 (IVA)", "Operaciones interiores corrientes al tipo reducido", "Reducido (10%)", 10, by_vat[10]["base"], by_vat[10]["cuota"]),
+        ("Modelo 303 (IVA)", "Operaciones interiores corrientes al tipo superreducido", "Superreducido (4%)", 4, by_vat[4]["base"], by_vat[4]["cuota"]),
+        ("Modelo 303 (IVA)", "Operaciones exentas o sujetas al 0%", "Exento (0%)", 0, by_vat[0]["base"], 0.0),
     ]
-    for idx, (mod, desc, tramo, b_val, c_val) in enumerate(summary_items):
+    for idx, (mod, desc, tramo, rate_val, b_val, c_val) in enumerate(summary_items):
         rr = 5 + idx
+        f_base = f"SUMIF({s1_ref}!$I${start_data_row}:$I${end_data_row},{rate_val},{s1_ref}!$H${start_data_row}:$H${end_data_row})"
+        f_cuota = f"SUMIF({s1_ref}!$I${start_data_row}:$I${end_data_row},{rate_val},{s1_ref}!$J${start_data_row}:$J${end_data_row})"
         s2.append(
             f'<row r="{rr}" ht="20" customHeight="1">'
             + cell_str(rr, 1, mod, style=5)
             + cell_str(rr, 2, desc, style=4)
             + cell_str(rr, 3, tramo, style=5)
-            + cell_num(rr, 4, b_val, style=6)
-            + cell_num(rr, 5, c_val, style=6)
+            + cell_formula(rr, 4, f_base, b_val, style=6)
+            + cell_formula(rr, 5, f_cuota, c_val, style=6)
             + "</row>"
         )
 
-    # Casilla 28 y 29 Total Modelo 303
+    # Casilla 28 y 29 Total Modelo 303 (referencia directa a totales de Pestaña 1)
     s2.append(
         '<row r="9" ht="24" customHeight="1">'
         + cell_str(9, 1, "MODELO 303 TOTAL", style=8)
         + cell_str(9, 2, "Casilla [28] Base Deducible y Casilla [29] Cuota IVA Deducible", style=8)
         + cell_str(9, 3, "TOTAL IVA", style=8)
-        + cell_num(9, 4, total_base, style=9)
-        + cell_num(9, 5, total_iva, style=9)
+        + cell_formula(9, 4, f"{s1_ref}!H{tot_row}", total_base, style=9)
+        + cell_formula(9, 5, f"{s1_ref}!J{tot_row}", total_iva, style=9)
         + "</row>"
     )
-    # Modelo 130 IRPF
+    # Modelo 130 IRPF (referencia directa a Base Total Pestaña 1 y cálculo dinámico 20%)
     ahorro_irpf = round(total_base * 0.20, 2)
     s2.append(
         '<row r="10" ht="24" customHeight="1">'
         + cell_str(10, 1, "MODELO 130 (IRPF)", style=8)
         + cell_str(10, 2, "Casilla [02] Gastos Fiscalmente Deducibles (Ahorro 20% IRPF)", style=8)
         + cell_str(10, 3, "Tramo 20% IRPF", style=8)
-        + cell_num(10, 4, total_base, style=9)
-        + cell_num(10, 5, ahorro_irpf, style=9)
+        + cell_formula(10, 4, f"{s1_ref}!H{tot_row}", total_base, style=9)
+        + cell_formula(10, 5, "ROUND(D10*0.2,2)", ahorro_irpf, style=9)
         + "</row>"
     )
+    # Modelo 111 IRPF (exclusivo para retenciones practicadas a profesionales)
+    f_base_111 = f'SUMIF({s1_ref}!$K${start_data_row}:$K${end_data_row},">0",{s1_ref}!$H${start_data_row}:$H${end_data_row})'
     s2.append(
         '<row r="11" ht="24" customHeight="1">'
-        + cell_str(11, 1, "MODELO 111 / 130", style=8)
+        + cell_str(11, 1, "MODELO 111 (IRPF)", style=8)
         + cell_str(11, 2, "Retenciones de IRPF practicadas en facturas profesionales", style=8)
         + cell_str(11, 3, "Retenciones", style=8)
-        + cell_num(11, 4, total_base_irpf, style=9)
-        + cell_num(11, 5, total_irpf, style=9)
+        + cell_formula(11, 4, f_base_111, total_base_irpf, style=9)
+        + cell_formula(11, 5, f"{s1_ref}!L{tot_row}", total_irpf, style=9)
         + "</row>"
     )
 
@@ -397,6 +420,7 @@ def build_aeat_xlsx(invoices: list, is_free_sample: bool = False) -> bytes:
     <sheet name="1. Libro Registro AEAT" sheetId="1" r:id="rId1"/>
     <sheet name="2. Resumen Mod 303 y 130" sheetId="2" r:id="rId2"/>
   </sheets>
+  <calcPr calcId="191029" fullCalcOnLoad="1"/>
 </workbook>"""
 
     workbook_rels = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>

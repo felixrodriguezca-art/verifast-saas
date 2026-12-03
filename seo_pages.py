@@ -193,7 +193,7 @@ SEO_PAGES = {
         ],
         benefits=[
             "Cálculo en vivo del ahorro fiscal total (IVA deducible + 20% pago fraccionado IRPF).",
-            "Control separado de retenciones profesionales para los Modelos 111 y 130.",
+            "Control separado de retenciones profesionales practicadas para el Modelo 111 (IRPF).",
             "Tabla interactiva editable: corrige cualquier importe y todo se recalcula al vuelo.",
             "Ideal para autónomos que presentan sus propios impuestos sin pagar 50 €/mes de gestoría.",
         ],
