@@ -2,11 +2,13 @@ import os
 import io
 import re
 import csv
+import uuid
 import json
 import base64
 import hashlib
 import datetime
 import urllib.parse
+from http.cookies import SimpleCookie
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from pypdf import PdfReader
 from dotenv import load_dotenv
@@ -16,6 +18,14 @@ try:
 except ImportError:
     from xlsx_builder import build_aeat_xlsx
 
+try:
+    from verifast_saas.seo_pages import SEO_PAGES
+except ImportError:
+    try:
+        from seo_pages import SEO_PAGES
+    except ImportError:
+        SEO_PAGES = {}
+
 # Cargar exclusivamente variables de entorno locales de verifast_saas
 load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 
@@ -23,14 +33,47 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 PORT = int(os.getenv("PORT", "8765"))
 HOST = os.getenv("HOST", "0.0.0.0" if os.getenv("PORT") else "127.0.0.1")
 PUBLIC_URL = os.getenv("RENDER_EXTERNAL_URL", "https://verifast-es.onrender.com")
+GOOGLE_SITE_VERIFICATION = os.getenv("GOOGLE_SITE_VERIFICATION", "")
 
-# Telemetría de embudo en tiempo real (en memoria + persistencia ligera)
+VALID_LICENSES = {
+    "VF-PRO-2026",
+    "VF-TRIM-2026",
+    "VF-GESTORIA-2026",
+    "VF-8842-9910-AEAT",
+}
+
+STRIPE_PAYMENT_URLS = {
+    "trimestral": "https://buy.stripe.com/dRm6oJcrhc8N5bm1Xr3ZK00",
+    "anual": "https://buy.stripe.com/dRmdRb1MD4Gl0V631v3ZK01",
+    "gestoria": "https://buy.stripe.com/3cI6oJbnda0F33eatX3ZK02",
+}
+
+MAX_FREE_REAL_PDFS = 3
+MAX_FREE_REAL_EXPORTS = 1
+MAX_FREE_DEMO_EXPORTS = 2
+
+# Almacén en memoria de cuotas por hash de IP y cookie HttpOnly (anti-recarga en tandas de 3)
+QUOTA_STORE = {}
+
+# Telemetría de embudo en tiempo real
 FUNNEL_STATS = {
     "started_at": datetime.datetime.now().isoformat(),
     "page_views": 0,
+    "seo_page_views": 0,
+    "demo_loads": 0,
     "pdfs_extracted": 0,
     "verifactu_generated": 0,
+    "free_sample_excel_exports": 0,
+    "pro_excel_exports": 0,
     "excel_exports": 0,
+    "paywall_opens": 0,
+    "quota_blocks": 0,
+    "stripe_clicks_total": 0,
+    "stripe_clicks_by_plan": {
+        "trimestral": 0,
+        "anual": 0,
+        "gestoria": 0,
+    },
 }
 
 # Directorio de CIFs oficiales de grandes emisores en España (respaldo cuando el CIF va en imagen/logo en el PDF)
@@ -544,15 +587,69 @@ def generate_facturae_xml(inv: dict) -> str:
 </fe:Facturae>"""
 
 
+def _get_quota_bucket(key: str) -> dict:
+    if key not in QUOTA_STORE:
+        QUOTA_STORE[key] = {"real_pdfs": 0, "free_real_exports": 0, "demo_exports": 0}
+    return QUOTA_STORE[key]
+
+
 class VeriFastHandler(BaseHTTPRequestHandler):
-    def _send_json(self, data: dict, status: int = 200):
+    def _resolve_client_identity(self):
+        xff = self.headers.get("X-Forwarded-For", "")
+        raw_ip = xff.split(",")[0].strip() if xff else (self.client_address[0] if self.client_address else "0.0.0.0")
+        ip_hash = hashlib.sha256(f"{raw_ip}|vf_salt_2026".encode("utf-8")).hexdigest()[:16]
+
+        cookie_hdr = self.headers.get("Cookie", "")
+        sid = ""
+        if cookie_hdr:
+            c = SimpleCookie()
+            try:
+                c.load(cookie_hdr)
+                if "vf_sid" in c:
+                    sid = c["vf_sid"].value.strip()
+            except Exception:
+                pass
+        is_new_sid = False
+        if not sid or len(sid) < 8:
+            sid = uuid.uuid4().hex[:16]
+            is_new_sid = True
+        return f"ip:{ip_hash}", f"sid:{sid}", sid, is_new_sid
+
+    def _get_usage_counts(self, ip_key: str, sid_key: str) -> dict:
+        b_ip = _get_quota_bucket(ip_key)
+        b_sid = _get_quota_bucket(sid_key)
+        return {
+            "real_pdfs": max(b_ip["real_pdfs"], b_sid["real_pdfs"]),
+            "free_real_exports": max(b_ip["free_real_exports"], b_sid["free_real_exports"]),
+            "demo_exports": max(b_ip["demo_exports"], b_sid["demo_exports"]),
+        }
+
+    def _increment_usage(self, ip_key: str, sid_key: str, field: str):
+        b_ip = _get_quota_bucket(ip_key)
+        b_sid = _get_quota_bucket(sid_key)
+        updated = max(b_ip[field], b_sid[field]) + 1
+        b_ip[field] = updated
+        b_sid[field] = updated
+
+    def _send_json(self, data: dict, status: int = 200, set_sid: str = ""):
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Access-Control-Allow-Origin", "*")
+        if set_sid:
+            self.send_header("Set-Cookie", f"vf_sid={set_sid}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax")
         self.end_headers()
         self.wfile.write(body)
+
+    def _send_html(self, html_bytes: bytes, status: int = 200, set_sid: str = ""):
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(html_bytes)))
+        if set_sid:
+            self.send_header("Set-Cookie", f"vf_sid={set_sid}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax")
+        self.end_headers()
+        self.wfile.write(html_bytes)
 
     def do_OPTIONS(self):
         self.send_response(204)
@@ -562,49 +659,93 @@ class VeriFastHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
-        if self.path == "/" or self.path.startswith("/?"):
+        parsed_url = urllib.parse.urlparse(self.path)
+        clean_path = parsed_url.path.rstrip("/") or "/"
+        ip_key, sid_key, sid, is_new_sid = self._resolve_client_identity()
+        cookie_to_set = sid if is_new_sid else ""
+
+        if clean_path == "/":
             FUNNEL_STATS["page_views"] += 1
             index_path = os.path.join(os.path.dirname(__file__), "index.html")
             with open(index_path, "rb") as f:
                 content = f.read()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(content)))
+            if GOOGLE_SITE_VERIFICATION:
+                meta_tag = f'<meta name="google-site-verification" content="{GOOGLE_SITE_VERIFICATION}" />\n  </head>'.encode("utf-8")
+                content = content.replace(b"</head>", meta_tag, 1)
+            self._send_html(content, 200, set_sid=cookie_to_set)
+
+        elif clean_path.lstrip("/") in SEO_PAGES:
+            FUNNEL_STATS["seo_page_views"] += 1
+            slug = clean_path.lstrip("/")
+            html_str = SEO_PAGES[slug]
+            self._send_html(html_str.encode("utf-8"), 200, set_sid=cookie_to_set)
+
+        elif clean_path == "/api/go-stripe":
+            qs = urllib.parse.parse_qs(parsed_url.query)
+            plan = (qs.get("plan", ["trimestral"])[0] or "trimestral").strip().lower()
+            if plan not in STRIPE_PAYMENT_URLS:
+                plan = "trimestral"
+            FUNNEL_STATS["stripe_clicks_total"] += 1
+            FUNNEL_STATS["stripe_clicks_by_plan"][plan] = FUNNEL_STATS["stripe_clicks_by_plan"].get(plan, 0) + 1
+            target_stripe_url = STRIPE_PAYMENT_URLS[plan]
+            self.send_response(302)
+            self.send_header("Location", target_stripe_url)
+            self.send_header("Cache-Control", "no-store")
+            if cookie_to_set:
+                self.send_header("Set-Cookie", f"vf_sid={cookie_to_set}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax")
             self.end_headers()
-            self.wfile.write(content)
-        elif self.path == "/favicon.ico":
+
+        elif clean_path == "/api/quota":
+            usage = self._get_usage_counts(ip_key, sid_key)
+            rem_pdfs = max(0, MAX_FREE_REAL_PDFS - usage["real_pdfs"])
+            self._send_json({
+                "ok": True,
+                "remaining_free_pdfs": rem_pdfs,
+                "free_real_export_available": usage["free_real_exports"] < MAX_FREE_REAL_EXPORTS,
+                "free_demo_export_available": usage["demo_exports"] < MAX_FREE_DEMO_EXPORTS,
+            }, set_sid=cookie_to_set)
+
+        elif clean_path == "/favicon.ico":
             self.send_response(204)
             self.end_headers()
-        elif self.path == "/robots.txt":
+
+        elif clean_path == "/robots.txt":
             robots = "User-agent: *\nAllow: /\nSitemap: https://verifast.es/sitemap.xml\n".encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.send_header("Content-Length", str(len(robots)))
             self.end_headers()
             self.wfile.write(robots)
-        elif self.path == "/sitemap.xml":
+
+        elif clean_path == "/sitemap.xml":
             today_iso = datetime.date.today().isoformat()
-            sitemap = f"""<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url>
-    <loc>https://verifast.es/</loc>
-    <lastmod>{today_iso}</lastmod>
-    <changefreq>daily</changefreq>
-    <priority>1.0</priority>
-  </url>
-</urlset>""".encode("utf-8")
+            urls_xml = [
+                f"  <url>\n    <loc>https://verifast.es/</loc>\n    <lastmod>{today_iso}</lastmod>\n    <changefreq>daily</changefreq>\n    <priority>1.0</priority>\n  </url>"
+            ]
+            for slug in SEO_PAGES.keys():
+                urls_xml.append(
+                    f"  <url>\n    <loc>https://verifast.es/{slug}</loc>\n    <lastmod>{today_iso}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>0.9</priority>\n  </url>"
+                )
+            sitemap = (
+                '<?xml version="1.0" encoding="UTF-8"?>\n'
+                '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+                + "\n".join(urls_xml)
+                + "\n</urlset>"
+            ).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/xml; charset=utf-8")
             self.send_header("Content-Length", str(len(sitemap)))
             self.end_headers()
             self.wfile.write(sitemap)
-        elif self.path == "/api/health":
+
+        elif clean_path == "/api/health":
             self._send_json({
                 "status": "ok",
-                "service": "VeriFast AEAT Fiscal Engine v3",
+                "service": "VeriFast AEAT Fiscal Engine v4",
                 "ai_enabled": True,
             })
-        elif self.path == "/api/stats":
+
+        elif clean_path == "/api/stats":
             self._send_json({
                 "ok": True,
                 "funnel": FUNNEL_STATS,
@@ -613,6 +754,9 @@ class VeriFastHandler(BaseHTTPRequestHandler):
             self.send_error(404, "Not Found")
 
     def do_POST(self):
+        ip_key, sid_key, sid, is_new_sid = self._resolve_client_identity()
+        cookie_to_set = sid if is_new_sid else ""
+
         length = int(self.headers.get("Content-Length", "0"))
         raw_body = self.rfile.read(length) if length > 0 else b"{}"
         try:
@@ -620,7 +764,39 @@ class VeriFastHandler(BaseHTTPRequestHandler):
         except Exception:
             payload = {}
 
-        if self.path == "/api/extract-pdf":
+        license_key = str(payload.get("license_key", "")).strip().upper()
+        is_pro_valid = license_key in VALID_LICENSES
+
+        if self.path == "/api/track":
+            ev = str(payload.get("event", "")).strip().lower()
+            plan = str(payload.get("plan", "")).strip().lower()
+            if ev == "paywall_open":
+                FUNNEL_STATS["paywall_opens"] += 1
+            elif ev == "demo_load":
+                FUNNEL_STATS["demo_loads"] += 1
+            elif ev == "stripe_click":
+                FUNNEL_STATS["stripe_clicks_total"] += 1
+                if plan in FUNNEL_STATS["stripe_clicks_by_plan"]:
+                    FUNNEL_STATS["stripe_clicks_by_plan"][plan] += 1
+            self._send_json({"ok": True}, set_sid=cookie_to_set)
+
+        elif self.path == "/api/extract-pdf":
+            is_demo = bool(payload.get("is_demo", False))
+            usage = self._get_usage_counts(ip_key, sid_key)
+
+            # Si es un PDF real subido por usuario gratuito, verificar límite estricto por IP + Cookie
+            if not is_pro_valid and not is_demo:
+                if usage["real_pdfs"] >= MAX_FREE_REAL_PDFS:
+                    FUNNEL_STATS["quota_blocks"] += 1
+                    self._send_json({
+                        "ok": False,
+                        "limit_reached": True,
+                        "remaining_free_pdfs": 0,
+                        "message": "Has alcanzado el límite gratuito de 3 facturas reales. Desbloquea VeriFast Pro para procesar todo tu trimestre."
+                    }, set_sid=cookie_to_set)
+                    return
+                self._increment_usage(ip_key, sid_key, "real_pdfs")
+
             FUNNEL_STATS["pdfs_extracted"] += 1
             filename = payload.get("filename", "factura.pdf")
             b64_content = payload.get("file_base64", "")
@@ -644,7 +820,12 @@ class VeriFastHandler(BaseHTTPRequestHandler):
                 invoice_data["total"],
             )
             invoice_data["huella_verifactu"] = huella
-            self._send_json({"ok": True, "invoice": invoice_data})
+            updated_usage = self._get_usage_counts(ip_key, sid_key)
+            self._send_json({
+                "ok": True,
+                "invoice": invoice_data,
+                "remaining_free_pdfs": max(0, MAX_FREE_REAL_PDFS - updated_usage["real_pdfs"])
+            }, set_sid=cookie_to_set)
 
         elif self.path == "/api/generate-verifactu":
             FUNNEL_STATS["verifactu_generated"] += 1
@@ -689,11 +870,51 @@ class VeriFastHandler(BaseHTTPRequestHandler):
                 "ok": True,
                 "invoice": inv_record,
                 "facturae_xml": xml_content
-            })
+            }, set_sid=cookie_to_set)
 
         elif self.path == "/api/export-aeat":
-            FUNNEL_STATS["excel_exports"] += 1
             invoices = payload.get("invoices", [])
+            is_demo_batch = bool(payload.get("is_demo_batch", False))
+            usage = self._get_usage_counts(ip_key, sid_key)
+
+            if not is_pro_valid:
+                # Tope estricto de 3 facturas y anti-recarga en tandas de 3 por IP + Cookie
+                if len(invoices) > MAX_FREE_REAL_PDFS:
+                    FUNNEL_STATS["quota_blocks"] += 1
+                    self._send_json({
+                        "ok": False,
+                        "limit_reached": True,
+                        "message": "La muestra gratuita permite exportar hasta 3 facturas. Desbloquea VeriFast Pro para exportar tu trimestre completo."
+                    }, set_sid=cookie_to_set)
+                    return
+
+                if is_demo_batch:
+                    if usage["demo_exports"] >= MAX_FREE_DEMO_EXPORTS:
+                        FUNNEL_STATS["quota_blocks"] += 1
+                        self._send_json({
+                            "ok": False,
+                            "limit_reached": True,
+                            "message": "Ya has descargado el Excel de ejemplo gratuito. Activa VeriFast Pro para exportar tus facturas sin límites."
+                        }, set_sid=cookie_to_set)
+                        return
+                    self._increment_usage(ip_key, sid_key, "demo_exports")
+                else:
+                    if usage["free_real_exports"] >= MAX_FREE_REAL_EXPORTS:
+                        FUNNEL_STATS["quota_blocks"] += 1
+                        self._send_json({
+                            "ok": False,
+                            "limit_reached": True,
+                            "message": "Ya has utilizado tu descarga gratuita de muestra (máx. 3 facturas). Desbloquea VeriFast Pro para exportar todo tu trimestre."
+                        }, set_sid=cookie_to_set)
+                        return
+                    self._increment_usage(ip_key, sid_key, "free_real_exports")
+
+                invoices = invoices[:MAX_FREE_REAL_PDFS]
+                FUNNEL_STATS["free_sample_excel_exports"] += 1
+            else:
+                FUNNEL_STATS["pro_excel_exports"] += 1
+
+            FUNNEL_STATS["excel_exports"] += 1
             for inv in invoices:
                 inv["huella_verifactu"] = compute_verifactu_hash(
                     inv.get("nif", "B00000000"),
@@ -703,14 +924,16 @@ class VeriFastHandler(BaseHTTPRequestHandler):
                     float(inv.get("total", 0.0)),
                 )
 
-            xlsx_bytes = build_aeat_xlsx(invoices)
+            xlsx_bytes = build_aeat_xlsx(invoices, is_free_sample=not is_pro_valid)
             xlsx_b64 = base64.b64encode(xlsx_bytes).decode("ascii")
+            suffix = "_Muestra_Gratis_3_Facturas" if not is_pro_valid else ""
 
             self._send_json({
                 "ok": True,
+                "is_free_sample": not is_pro_valid,
                 "xlsx_base64": xlsx_b64,
-                "filename": f"Libro_Registro_Oficial_AEAT_{datetime.date.today().isoformat()}.xlsx"
-            })
+                "filename": f"Libro_Registro_Oficial_AEAT_{datetime.date.today().isoformat()}{suffix}.xlsx"
+            }, set_sid=cookie_to_set)
         else:
             self.send_error(404, "Endpoint no encontrado")
 

@@ -36,11 +36,12 @@ def _format_date_es(date_str: str) -> str:
         return date_str
 
 
-def build_aeat_xlsx(invoices: list) -> bytes:
+def build_aeat_xlsx(invoices: list, is_free_sample: bool = False) -> bytes:
     """
     Genera un archivo Excel nativo (.xlsx OpenXML) sin dependencias externas,
     con 2 hojas profesionales, anchos de columna ajustados, formato moneda (€),
     fórmulas reales =SUM() y cuadro de liquidación para Modelo 303 y Modelo 130.
+    Si is_free_sample=True, aplica tope estricto de 3 facturas e incluye fila de aviso de versión gratuita.
     Estilos (s):
       0 = Normal
       1 = Título Principal (14pt Bold Blanco sobre Azul Oscuro)
@@ -53,6 +54,9 @@ def build_aeat_xlsx(invoices: list) -> bytes:
       8 = Fila TOTAL Texto Bold con fondo gris claro y doble borde
       9 = Fila TOTAL Moneda Bold (€ #,##0.00) con fondo verde suave y doble borde
     """
+    if is_free_sample:
+        invoices = list(invoices)[:3]
+
     # 1. Calcular desglose por tipos de IVA para la Hoja 2 (Resumen Modelo 303 y 130)
     by_vat = {21: {"base": 0.0, "cuota": 0.0}, 10: {"base": 0.0, "cuota": 0.0}, 4: {"base": 0.0, "cuota": 0.0}, 0: {"base": 0.0, "cuota": 0.0}}
     total_base = 0.0
@@ -177,6 +181,18 @@ def build_aeat_xlsx(invoices: list) -> bytes:
         tot_xml += "</row>"
         sheet1_rows.append(tot_xml)
 
+    s1_merges = ['<mergeCell ref="A1:N1"/>', '<mergeCell ref="A2:N2"/>']
+    if is_free_sample:
+        notice_row = (tot_row + 2) if invoices else (start_data_row + 1)
+        notice_text = "VERSIÓN GRATUITA (MÁX. 3 FACTURAS) · Desbloquea hasta 150 facturas (19 €) o uso anual ilimitado (49 €) en https://verifast.es"
+        sheet1_rows.append(
+            f'<row r="{notice_row}" ht="24" customHeight="1">'
+            + cell_str(notice_row, 1, notice_text, style=1)
+            + "".join(cell_str(notice_row, c, "", style=1) for c in range(2, 15))
+            + "</row>"
+        )
+        s1_merges.append(f'<mergeCell ref="A{notice_row}:N{notice_row}"/>')
+
     sheet1_xml = f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <cols>
@@ -198,9 +214,8 @@ def build_aeat_xlsx(invoices: list) -> bytes:
   <sheetData>
     {''.join(sheet1_rows)}
   </sheetData>
-  <mergeCells count="2">
-    <mergeCell ref="A1:N1"/>
-    <mergeCell ref="A2:N2"/>
+  <mergeCells count="{len(s1_merges)}">
+    {''.join(s1_merges)}
   </mergeCells>
 </worksheet>"""
 
@@ -277,6 +292,17 @@ def build_aeat_xlsx(invoices: list) -> bytes:
         + "</row>"
     )
 
+    s2_merges = ['<mergeCell ref="A1:E1"/>', '<mergeCell ref="A2:E2"/>']
+    if is_free_sample:
+        notice_s2 = "VERSIÓN GRATUITA (MÁX. 3 FACTURAS) · Desbloquea el trimestre completo en https://verifast.es"
+        s2.append(
+            '<row r="13" ht="24" customHeight="1">'
+            + cell_str(13, 1, notice_s2, style=1)
+            + "".join(cell_str(13, c, "", style=1) for c in range(2, 6))
+            + "</row>"
+        )
+        s2_merges.append('<mergeCell ref="A13:E13"/>')
+
     sheet2_xml = f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <cols>
@@ -289,9 +315,8 @@ def build_aeat_xlsx(invoices: list) -> bytes:
   <sheetData>
     {''.join(s2)}
   </sheetData>
-  <mergeCells count="2">
-    <mergeCell ref="A1:E1"/>
-    <mergeCell ref="A2:E2"/>
+  <mergeCells count="{len(s2_merges)}">
+    {''.join(s2_merges)}
   </mergeCells>
 </worksheet>"""
 

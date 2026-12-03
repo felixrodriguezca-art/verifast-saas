@@ -127,18 +127,22 @@
           <div class="w-14 h-14 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center mx-auto mb-4 text-2xl">
             📄
           </div>
-          <h3 class="text-lg sm:text-xl font-bold text-white">Arrastra tus facturas en PDF o pruébalo con datos reales</h3>
+          <h3 class="text-lg sm:text-xl font-bold text-white">Arrastra tus facturas en PDF o pruébalo desde el móvil</h3>
           <p class="text-sm text-slate-400 mt-1">
-            Extraemos automáticamente Fecha, Nº Factura, NIF/CIF, Razón Social, Base, IVA (21%, 10%, 4%), IRPF y Huella VeriFactu.
+            Extraemos automáticamente Fecha, Nº Factura, NIF/CIF, Razón Social, Base, IVA (21%, 10%, 4%), IRPF y Huella VeriFactu, y descargamos tu Excel AEAT de muestra gratis (máx. 3 facturas).
           </p>
           <div class="mt-5 flex flex-wrap items-center justify-center gap-3">
             <button onclick="document.getElementById('pdfInput').click()" class="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold px-5 py-2.5 rounded-xl text-sm transition shadow-lg shadow-emerald-500/20">
               + Subir Facturas PDF
             </button>
             <button onclick="loadDemoInvoices()" class="bg-slate-800 hover:bg-slate-700 text-white font-semibold px-5 py-2.5 rounded-xl text-sm border border-slate-700 transition">
-              ⚡ Cargar 3 Facturas de Ejemplo (Demo Instantánea)
+              ⚡ Probar con 3 facturas de ejemplo
             </button>
           </div>
+          <p class="mt-3 text-xs text-slate-400 flex items-center justify-center gap-1.5">
+            <span class="text-emerald-400">🔒</span>
+            <span>Tus PDFs se procesan al vuelo y se borran al instante. No guardamos ni almacenamos tus datos.</span>
+          </p>
           <div id="uploadStatus" class="mt-3 text-xs text-emerald-400 font-medium hidden"></div>
         </div>
       </div>
@@ -154,8 +158,8 @@
             <button onclick="clearInvoices()" class="bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold px-3 py-2 rounded-xl text-xs border border-slate-700 transition">
               🗑 Limpiar
             </button>
-            <button onclick="exportToAEATExcel()" class="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold px-4 py-2 rounded-xl text-xs sm:text-sm transition flex items-center gap-1.5 shadow-lg shadow-emerald-500/20">
-              <span>⬇ Descargar Libro Excel Oficial AEAT (.XLSX)</span>
+            <button id="exportExcelBtn" onclick="exportToAEATExcel()" class="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold px-4 py-2 rounded-xl text-xs sm:text-sm transition flex items-center gap-1.5 shadow-lg shadow-emerald-500/20">
+              <span id="exportExcelBtnLabel">⬇ Descargar Excel Oficial AEAT (.XLSX · Muestra Gratis)</span>
             </button>
           </div>
         </div>
@@ -179,7 +183,7 @@
             <tbody id="invoiceTableBody" class="divide-y divide-slate-800/70">
               <tr>
                 <td colspan="10" class="py-10 text-center text-slate-500">
-                  Aún no has cargado facturas. Haz clic en <strong>"Cargar 3 Facturas de Ejemplo"</strong> o sube tus PDFs arriba.
+                  Aún no has cargado facturas. Pulsa <strong>"⚡ Probar con 3 facturas de ejemplo"</strong> o sube tus PDFs arriba.
                 </td>
               </tr>
             </tbody>
@@ -411,7 +415,7 @@
       </div>
 
       <div class="mt-5 space-y-3">
-        <a id="stripeCheckoutBtn" href="https://buy.stripe.com/dRm6oJcrhc8N5bm1Xr3ZK00" target="_blank" class="block w-full text-center bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black py-3 rounded-xl text-sm transition shadow-lg shadow-emerald-500/20">
+        <a id="stripeCheckoutBtn" href="/api/go-stripe?plan=trimestral" target="_blank" class="block w-full text-center bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black py-3 rounded-xl text-sm transition shadow-lg shadow-emerald-500/20">
           🔒 Pagar ahora con Tarjeta / Apple Pay →
         </a>
 
@@ -492,6 +496,15 @@
   </div>
 
   <footer class="border-t border-slate-900 py-8 px-4 text-center text-xs text-slate-500 space-y-3">
+    <div class="flex flex-wrap items-center justify-center gap-3 text-slate-400">
+      <a href="/pasar-facturas-pdf-a-excel-aeat" class="hover:text-emerald-400 transition">Pasar Facturas PDF a Excel AEAT</a>
+      <span>·</span>
+      <a href="/modelo-303-excel-autonomos" class="hover:text-emerald-400 transition">Calcular Modelo 303 y 130 en Excel</a>
+      <span>·</span>
+      <a href="/generador-qr-verifactu-gratis" class="hover:text-emerald-400 transition">Generador Facturas QR VeriFactu</a>
+      <span>·</span>
+      <a href="/libro-registro-facturas-recibidas-excel" class="hover:text-emerald-400 transition">Libro Registro Facturas Recibidas AEAT</a>
+    </div>
     <div class="flex flex-wrap items-center justify-center gap-4 text-slate-400">
       <button onclick="openLegalModal()" class="hover:text-emerald-400 underline transition">Política de Privacidad RGPD (Sin almacenamiento de PDFs)</button>
       <span>·</span>
@@ -509,15 +522,17 @@
   <script>
     let extractedInvoices = [];
     let freeCredits = 3;
+    let currentBatchIsDemo = false;
     let isProUnlocked = localStorage.getItem('verifast_pro_unlocked') === 'true';
+    let activeLicenseKey = localStorage.getItem('verifast_license_key') || (isProUnlocked ? 'VF-PRO-2026' : '');
     let activePlanLabel = localStorage.getItem('verifast_plan_label') || '★ LICENCIA PRO ACTIVA';
     let lastGeneratedXML = "";
 
-    // URLs de Stripe Payment Links por plan (conectados en producción)
+    // Rutas de redirección a Stripe con telemetría de clics en /api/stats
     const STRIPE_LINKS = {
-      trimestral: "https://buy.stripe.com/dRm6oJcrhc8N5bm1Xr3ZK00",
-      anual: "https://buy.stripe.com/dRmdRb1MD4Gl0V631v3ZK01",
-      gestoria: "https://buy.stripe.com/3cI6oJbnda0F33eatX3ZK02"
+      trimestral: "/api/go-stripe?plan=trimestral",
+      anual: "/api/go-stripe?plan=anual",
+      gestoria: "/api/go-stripe?plan=gestoria"
     };
 
     function getPlanLabelFromToken(token) {
@@ -533,19 +548,35 @@
       "VF-8842-9910-AEAT"
     ]);
 
+    async function syncServerQuota() {
+      if (isProUnlocked) {
+        updateCreditsUI();
+        return;
+      }
+      try {
+        const res = await fetch('/api/quota');
+        const data = await res.json();
+        if (data.ok && typeof data.remaining_free_pdfs === 'number') {
+          freeCredits = data.remaining_free_pdfs;
+          updateCreditsUI();
+        }
+      } catch (e) {}
+    }
+
     // Auto-desbloqueo automático al volver de Stripe (?unlocked=...)
     (function checkAutoUnlockFromStripe() {
       const params = new URLSearchParams(window.location.search);
       const token = (params.get('unlocked') || '').trim().toUpperCase();
       if (VALID_TOKEN_HASHES.has(token)) {
-        // Si Stripe redirige al subdominio de Render, redirigir al dominio oficial verifast.es para activar ahí la licencia
         if (window.location.hostname === 'verifast-es.onrender.com') {
           window.location.replace('https://verifast.es/?unlocked=' + encodeURIComponent(token));
           return;
         }
         isProUnlocked = true;
+        activeLicenseKey = token;
         activePlanLabel = getPlanLabelFromToken(token);
         localStorage.setItem('verifast_pro_unlocked', 'true');
+        localStorage.setItem('verifast_license_key', token);
         localStorage.setItem('verifast_plan_label', activePlanLabel);
         window.history.replaceState({}, document.title, window.location.pathname);
         window.addEventListener('DOMContentLoaded', () => {
@@ -557,13 +588,17 @@
           }
         });
       } else {
-        window.addEventListener('DOMContentLoaded', () => updateCreditsUI());
+        window.addEventListener('DOMContentLoaded', () => {
+          updateCreditsUI();
+          syncServerQuota();
+        });
       }
 
-      // Sincronización en vivo entre pestañas (si pagó en la pestaña nueva de Stripe, desbloquea la pestaña original al instante)
+      // Sincronización en vivo entre pestañas
       window.addEventListener('storage', (e) => {
         if (e.key === 'verifast_pro_unlocked' && e.newValue === 'true') {
           isProUnlocked = true;
+          activeLicenseKey = localStorage.getItem('verifast_license_key') || 'VF-PRO-2026';
           activePlanLabel = localStorage.getItem('verifast_plan_label') || '★ LICENCIA PRO ACTIVA';
           updateCreditsUI();
           closePaywallModal();
@@ -585,12 +620,15 @@
     function updateCreditsUI() {
       const badge = document.getElementById('freeCreditsBadge');
       const proBadge = document.getElementById('proStatusBadge');
+      const exportLabel = document.getElementById('exportExcelBtnLabel');
       if (isProUnlocked) {
         badge.classList.add('hidden');
         proBadge.textContent = activePlanLabel;
         proBadge.classList.remove('hidden');
+        if (exportLabel) exportLabel.textContent = '⬇ Descargar Libro Excel Oficial AEAT (.XLSX)';
       } else {
-        badge.textContent = `${freeCredits} / 3 documentos gratis`;
+        badge.textContent = `${freeCredits} / 3 facturas reales gratis`;
+        if (exportLabel) exportLabel.textContent = '⬇ Descargar Excel Oficial AEAT (.XLSX · Muestra Gratis)';
       }
     }
 
@@ -708,22 +746,33 @@
       const samples = [
         {
           filename: "Factura_Amazon_Web_Services_Nov.pdf",
+          is_demo: true,
           raw_text: "AMAZON WEB SERVICES EMEA SARL\nNIF: W0185696E\nFactura: AWS-2026-8841\nFecha: 12/11/2026\nServicios Cloud y Servidores dedicados\nBase Imponible: 320,00\nIVA 21%: 67,20\nTotal: 387,20"
         },
         {
           filename: "Factura_Asesoria_Legal_Autonomo.pdf",
+          is_demo: true,
           raw_text: "DESPACHO JURIDICO Y FISCAL MADRID SL\nCIF: B84512390\nFactura: F-2026-419\nFecha: 15/11/2026\nHonorarios profesionales asesoramiento mercantil\nBase: 450,00\nIVA 21%\nRetención IRPF 15%\nImporte Total: 477,00"
         },
         {
           filename: "Factura_Telefonia_Fibra_Negocio.pdf",
+          is_demo: true,
           raw_text: "TELEFONICA DE ESPANA SAU\nCIF: A82018474\nFactura: MOV-2026-9921\nFecha: 17/11/2026\nFibra Óptica Simétrica 1Gb + 2 Líneas Móviles Negocio\nImporte Total: 96,80 (21% IVA incluido)"
         }
       ];
 
+      fetch('/api/track', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ event: 'demo_load' })
+      }).catch(() => {});
+
       const status = document.getElementById('uploadStatus');
       status.classList.remove('hidden');
-      status.textContent = "⏳ Analizando 3 facturas con el motor fiscal AEAT...";
+      status.textContent = "⏳ Analizando 3 facturas de ejemplo con el motor fiscal AEAT...";
 
+      extractedInvoices = [];
+      currentBatchIsDemo = true;
       for (const sample of samples) {
         const res = await fetch('/api/extract-pdf', {
           method: 'POST',
@@ -735,10 +784,8 @@
           extractedInvoices.push(data.invoice);
         }
       }
-      freeCredits = 0;
-      updateCreditsUI();
       renderInvoiceTable();
-      status.textContent = "✓ ¡3 facturas analizadas! Ya tienes calculado tu ahorro en el Modelo 303 y 130.";
+      status.innerHTML = `✓ <strong>¡3 facturas de ejemplo analizadas!</strong> Pulsa abajo en <strong>"Descargar Excel Oficial AEAT (.XLSX · Muestra Gratis)"</strong> para ver las 2 pestañas reales en tu móvil o PC.`;
     }
 
     async function handleFilesSelected(event) {
@@ -746,8 +793,14 @@
       if (!files.length) return;
 
       if (!isProUnlocked && freeCredits <= 0) {
-        openPaywallModal('Desbloquear Lote de Facturas PDF — 19 €');
+        openPaywallModal('Has agotado tus 3 facturas gratuitas — Desbloquea todo el trimestre por 19 €');
+        event.target.value = '';
         return;
+      }
+
+      if (currentBatchIsDemo) {
+        extractedInvoices = [];
+        currentBatchIsDemo = false;
       }
 
       const status = document.getElementById('uploadStatus');
@@ -755,25 +808,40 @@
 
       for (const file of files) {
         if (!isProUnlocked && freeCredits <= 0) {
-          openPaywallModal('Has superado las 3 facturas gratuitas — Desbloquea todo el trimestre por 19 €');
+          openPaywallModal('Has alcanzado el tope gratuito de 3 facturas — Desbloquea el trimestre completo por 19 €');
           break;
         }
-        status.textContent = `⏳ Extrayendo datos fiscales de ${file.name}...`;
+        status.textContent = `⏳ Extrayendo datos fiscales en memoria RAM de ${file.name}...`;
         const b64 = await fileToBase64(file);
         const res = await fetch('/api/extract-pdf', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ filename: file.name, file_base64: b64 })
+          body: JSON.stringify({
+            filename: file.name,
+            file_base64: b64,
+            license_key: activeLicenseKey
+          })
         });
         const data = await res.json();
+        if (data.limit_reached) {
+          freeCredits = 0;
+          updateCreditsUI();
+          openPaywallModal(data.message || 'Límite gratuito alcanzado — Desbloquea todo el trimestre por 19 €');
+          break;
+        }
         if (data.ok) {
           extractedInvoices.push(data.invoice);
-          if (!isProUnlocked) freeCredits = Math.max(0, freeCredits - 1);
+          if (!isProUnlocked && typeof data.remaining_free_pdfs === 'number') {
+            freeCredits = data.remaining_free_pdfs;
+          }
           updateCreditsUI();
           renderInvoiceTable();
         }
       }
-      status.textContent = "✓ Extracción completada y validada con huella SHA-256.";
+      event.target.value = '';
+      if (extractedInvoices.length) {
+        status.innerHTML = `✓ Extracción completada. Ya puedes pulsar abajo en <strong>"Descargar Excel Oficial AEAT (.XLSX)"</strong>.`;
+      }
     }
 
     function fileToBase64(file) {
@@ -789,16 +857,25 @@
       if (!extractedInvoices.length) {
         await loadDemoInvoices();
       }
-      if (!isProUnlocked) {
-        openPaywallModal('Descargar Libro Registro Oficial AEAT en Excel (.XLSX) — 19 €');
+      if (!isProUnlocked && extractedInvoices.length > 3) {
+        openPaywallModal('La muestra gratuita permite exportar hasta 3 facturas — Desbloquea todo el trimestre por 19 €');
         return;
       }
+
       const res = await fetch('/api/export-aeat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ invoices: extractedInvoices })
+        body: JSON.stringify({
+          invoices: extractedInvoices,
+          is_demo_batch: currentBatchIsDemo,
+          license_key: activeLicenseKey
+        })
       });
       const data = await res.json();
+      if (data.limit_reached) {
+        openPaywallModal(data.message || 'Desbloquear Libro Registro Oficial AEAT sin límites — 19 €');
+        return;
+      }
       if (data.ok && data.xlsx_base64) {
         const binaryString = atob(data.xlsx_base64);
         const bytes = new Uint8Array(binaryString.length);
@@ -813,6 +890,12 @@
         a.href = url;
         a.download = data.filename;
         a.click();
+
+        if (data.is_free_sample) {
+          const status = document.getElementById('uploadStatus');
+          status.classList.remove('hidden');
+          status.innerHTML = `🎉 <strong>¡Excel de muestra descargado (máx. 3 facturas)!</strong> ¿Tienes más facturas este trimestre? <button onclick="openPaywallModal('Pase Trimestral Express (hasta 150 facturas) — 19 €', 'trimestral')" class="ml-1 underline text-amber-300 font-bold hover:text-amber-200">Desbloquear trimestre completo por 19 € →</button>`;
+        }
       }
     }
 
@@ -875,15 +958,22 @@
       document.getElementById('modalPlanTitle').textContent = title || 'Desbloquear VeriFast Pro';
       const btn = document.getElementById('stripeCheckoutBtn');
       const t = String(title || '').toLowerCase();
+      let resolvedPlan = 'trimestral';
       if (planKey && STRIPE_LINKS[planKey]) {
-        btn.href = STRIPE_LINKS[planKey];
+        resolvedPlan = planKey;
       } else if (t.includes('49')) {
-        btn.href = STRIPE_LINKS.anual;
+        resolvedPlan = 'anual';
       } else if (t.includes('99')) {
-        btn.href = STRIPE_LINKS.gestoria;
-      } else {
-        btn.href = STRIPE_LINKS.trimestral;
+        resolvedPlan = 'gestoria';
       }
+      btn.href = STRIPE_LINKS[resolvedPlan];
+
+      fetch('/api/track', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ event: 'paywall_open', plan: resolvedPlan })
+      }).catch(() => {});
+
       const modal = document.getElementById('paywallModal');
       modal.classList.remove('hidden');
       modal.classList.add('flex');
@@ -911,8 +1001,10 @@
       const val = (document.getElementById('licenseInput').value || '').trim().toUpperCase();
       if (VALID_TOKEN_HASHES.has(val)) {
         isProUnlocked = true;
+        activeLicenseKey = val;
         activePlanLabel = getPlanLabelFromToken(val);
         localStorage.setItem('verifast_pro_unlocked', 'true');
+        localStorage.setItem('verifast_license_key', val);
         localStorage.setItem('verifast_plan_label', activePlanLabel);
         updateCreditsUI();
         closePaywallModal();
