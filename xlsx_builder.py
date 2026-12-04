@@ -22,7 +22,7 @@ def _quarter_from_date(date_str: str) -> str:
         year = parts[0] if len(parts[0]) == 4 else parts[2]
         return f"{q}T {year}"
     except Exception:
-        return "4T 2026"
+        return "REVISAR"
 
 
 def _format_date_es(date_str: str) -> str:
@@ -85,6 +85,8 @@ def build_aeat_xlsx(invoices: list, is_free_sample: bool = False) -> bytes:
 
     def cell_str(row_idx: int, col_idx: int, val: str, style: int = 4) -> str:
         ref = f"{_col_letter(col_idx)}{row_idx}"
+        if str(val).strip().upper() == "REVISAR":
+            style = 10
         return f'<c r="{ref}" s="{style}" t="inlineStr"><is><t>{escape(str(val))}</t></is></c>'
 
     def cell_num(row_idx: int, col_idx: int, val: float, style: int = 6) -> str:
@@ -112,7 +114,7 @@ def build_aeat_xlsx(invoices: list, is_free_sample: bool = False) -> bytes:
     today_es = datetime.date.today().strftime("%d/%m/%Y")
     sheet1_rows.append(
         '<row r="2" ht="20" customHeight="1">'
-        + cell_str(2, 1, f"Generado por VeriFast.es el {today_es} · Liquidación Modelo 303 (IVA) y Modelo 130 (IRPF) · Cumplimiento VeriFactu SHA-256", style=2)
+        + cell_str(2, 1, f"Generado por VeriFast.es el {today_es} · Liquidación Modelo 303 (IVA) y Modelo 130 (IRPF) · Control de integridad SHA-256", style=2)
         + "</row>"
     )
     # Fila 3: Vacía separadora
@@ -133,7 +135,7 @@ def build_aeat_xlsx(invoices: list, is_free_sample: bool = False) -> bytes:
         "% IRPF",
         "Retención IRPF (€)",
         "Total Factura (€)",
-        "Huella VeriFactu SHA-256",
+        "Huella Digital SHA-256",
     ]
     sheet1_rows.append(
         '<row r="4" ht="24" customHeight="1">'
@@ -348,20 +350,22 @@ def build_aeat_xlsx(invoices: list, is_free_sample: bool = False) -> bytes:
   <numFmts count="1">
     <numFmt numFmtId="164" formatCode="#,##0.00 &quot;€&quot;"/>
   </numFmts>
-  <fonts count="5">
+  <fonts count="6">
     <font><sz val="10"/><color rgb="FF0F172A"/><name val="Calibri"/></font>
     <font><b/><sz val="13"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>
     <font><i/><sz val="10"/><color rgb="FF475569"/><name val="Calibri"/></font>
     <font><b/><sz val="10"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>
     <font><b/><sz val="10"/><color rgb="FF065F46"/><name val="Calibri"/></font>
+    <font><b/><sz val="10"/><color rgb="FF92400E"/><name val="Calibri"/></font>
   </fonts>
-  <fills count="6">
+  <fills count="7">
     <fill><patternFill patternType="none"/></fill>
     <fill><patternFill patternType="gray125"/></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FF0F172A"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FF059669"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FFF1F5F9"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FFD1FAE5"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFFEF3C7"/></patternFill></fill>
   </fills>
   <borders count="3">
     <border><left/><right/><top/><bottom/><diagonal/></border>
@@ -381,7 +385,7 @@ def build_aeat_xlsx(invoices: list, is_free_sample: bool = False) -> bytes:
   <cellStyleXfs count="1">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>
   </cellStyleXfs>
-  <cellXfs count="10">
+  <cellXfs count="11">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
     <xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1">
       <alignment vertical="center" indent="1"/>
@@ -409,6 +413,9 @@ def build_aeat_xlsx(invoices: list, is_free_sample: bool = False) -> bytes:
     </xf>
     <xf numFmtId="164" fontId="4" fillId="5" borderId="2" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1">
       <alignment horizontal="right" vertical="center"/>
+    </xf>
+    <xf numFmtId="0" fontId="5" fillId="6" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1">
+      <alignment horizontal="center" vertical="center"/>
     </xf>
   </cellXfs>
 </styleSheet>"""

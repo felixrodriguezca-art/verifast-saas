@@ -97,6 +97,8 @@ KNOWN_CORPORATE_CIFS = {
     "telefonica": ("A82018474", "Telefónica de España, S.A.U."),
     "telefónica": ("A82018474", "Telefónica de España, S.A.U."),
     "movistar": ("A82018474", "Telefónica de España, S.A.U."),
+    "o2online": ("A82018474", "Telefónica de España, S.A.U."),
+    "tarifa o2": ("A82018474", "Telefónica de España, S.A.U."),
     "vodafone": ("A80907397", "Vodafone España, S.A.U."),
     "orange": ("A81948077", "Orange Espagne, S.A.U."),
     "digi spain": ("B84919760", "DIGI Spain Telecom, S.L.U."),
@@ -210,7 +212,8 @@ def _is_generic_boilerplate_line(line: str) -> bool:
         "gracias por", "atención al cliente", "atencion al cliente", "www.", "http",
         "teléfono", "telefono", "tel.", "email", "correo", "dirección", "direccion",
         "código postal", "codigo postal", "iban", "swift", "bic", "vencimiento", "estado",
-        "periodo de facturación", "periodo de facturacion", "consumo", "potencia", "energía"
+        "periodo de facturación", "periodo de facturacion", "consumo", "potencia", "energía",
+        "madrid", "barcelona", "valencia", "sevilla", "bilbao", "vigo"
     )
     if low in boilerplate_prefixes:
         return True
@@ -266,27 +269,45 @@ def _extract_vendor_from_filename(filename: str) -> str:
 
 def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") -> dict:
     """
-    Analizador determinista de alta precisión para facturas españolas (v3).
-    - Distingue CIF de empresa emisora (A/B/W...) frente a DNI del cliente particular.
-    - Limpia razones sociales cortando tras S.A./S.L./S.L.U.
-    - Extrae siempre el Total real de la factura (nunca precios unitarios de 0,07 €/kWh ni gastos de envío de 1,50 €).
+    Analizador determinista de alta precisión para facturas españolas (v4).
+    - Detecta operaciones exentas de IVA (seguros, recibos) sin inventar el 21%.
+    - Soporta fechas en español con o sin 'de' y espacios de no separación (\xa0).
+    - Prioriza CIFs etiquetados y descarta códigos de recibo/póliza.
+    - Marca 'REVISAR' si falta un dato clave en lugar de inventarlo.
     """
-    raw_lines = [_dedup_doubled_line(ln.strip()) for ln in text.splitlines() if ln.strip()]
-    low_text = text.lower()
+    norm_text = text.replace("\xa0", " ")
+    raw_lines = [_dedup_doubled_line(ln.strip()) for ln in norm_text.splitlines() if ln.strip()]
+    low_text = norm_text.lower()
 
-    # 1. Separar CIFs societarios (Empresas: A, B, C, D, E, F, G, H, J, N, P, Q, R, S, U, V, W)
-    #    de DNIs/NIEs de personas físicas (8 números + letra o X/Y/Z + 7 números + letra)
+    # 1. Separar CIFs societarios priorizando los etiquetados explícitamente como CIF/NIF
+    labeled_cif_pattern = r"(?:C\.?I\.?F\.?|N\.?I\.?F\.?)\s*(?:N[º°.]?)?\s*[:#.-]?\s*([A-HJNP-SUVW][-\s]?\d{7}[-\s]?[0-9A-J])\b"
     corp_cif_pattern = r"\b([A-HJNP-SUVW][-\s]?\d{7}[-\s]?[0-9A-J])\b"
     person_nif_pattern = r"\b(\d{8}[-\s]?[A-Z]|[XYZ][-\s]?\d{7}[-\s]?[A-Z])\b"
 
-    corp_cifs = []
-    for m in re.finditer(corp_cif_pattern, text.upper()):
+    labeled_cifs = []
+    for m in re.finditer(labeled_cif_pattern, norm_text.upper()):
         c = re.sub(r"[-\s]", "", m.group(1))
+        if c not in labeled_cifs:
+            labeled_cifs.append(c)
+
+    # Descartar códigos que aparezcan justo tras "Recibo nº" o "Póliza"
+    recibo_codes = set()
+    for m in re.finditer(r"(?:recibo\s*n[º°.]?|p[óo]liza\s*n[º°.]?)\s*[:#.-]?\s*([A-Z0-9-]+)", norm_text, re.IGNORECASE):
+        recibo_codes.add(re.sub(r"[-\s]", "", m.group(1).upper()))
+
+    corp_cifs = list(labeled_cifs)
+    for m in re.finditer(corp_cif_pattern, norm_text.upper()):
+        c = re.sub(r"[-\s]", "", m.group(1))
+        if c in recibo_codes:
+            continue
         if c not in corp_cifs:
             corp_cifs.append(c)
 
+    if not labeled_cifs and len(corp_cifs) > 1:
+        corp_cifs.sort(key=lambda c: 0 if c[0] in "ABEJUW" else 1)
+
     person_nifs = []
-    for m in re.finditer(person_nif_pattern, text.upper()):
+    for m in re.finditer(person_nif_pattern, norm_text.upper()):
         p = re.sub(r"[-\s]", "", m.group(1))
         if p not in person_nifs:
             person_nifs.append(p)
@@ -294,8 +315,6 @@ def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") ->
     # 2. Extraer Proveedor / Razón Social
     proveedor = ""
     known_cif_override = ""
-
-    # 2.1 Comprobar si es uno de los grandes emisores españoles conocidos (El Corte Inglés, Octopus, Naturgy, Telefónica, etc.)
     for kw, (k_cif, k_name) in KNOWN_CORPORATE_CIFS.items():
         if kw in low_text:
             proveedor = k_name
@@ -307,7 +326,6 @@ def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") ->
         re.IGNORECASE
     )
 
-    # 2.2 Si no es un gran emisor predefinido, buscar línea con forma societaria (priorizando Comercializadora sobre Distribuidora)
     if not proveedor:
         candidates = []
         for ln in raw_lines:
@@ -320,7 +338,6 @@ def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") ->
             candidates.sort(key=lambda x: x[0])
             proveedor = candidates[0][1]
 
-    # 2.3 Buscar línea contigua al CIF/NIF del emisor
     all_nifs = corp_cifs + person_nifs
     if not proveedor and all_nifs:
         target_nif = corp_cifs[0] if corp_cifs else person_nifs[0]
@@ -339,45 +356,33 @@ def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") ->
                 if proveedor:
                     break
 
-    # 2.4 Primera línea significativa que no sea texto genérico
     if not proveedor:
-        for ln in raw_lines[:12]:
-            if not _is_generic_boilerplate_line(ln):
-                cleaned = _clean_vendor_name(ln)
-                if len(cleaned) >= 4:
-                    proveedor = cleaned
-                    break
+        proveedor = "REVISAR"
 
-    if not proveedor:
-        proveedor = _extract_vendor_from_filename(filename)
-
-    # 3. Asignar el NIF/CIF del Emisor con prioridad societaria
-    # Si hay un CIF de sociedad (B..., A...), SIEMPRE tiene prioridad sobre el DNI del cliente particular (53182398G)
+    # 3. Asignar NIF/CIF del Emisor (sin inventar B00000000)
     if corp_cifs:
         nif_proveedor = corp_cifs[0]
     elif known_cif_override:
         nif_proveedor = known_cif_override
-    elif person_nifs:
-        # Si el proveedor es S.A. o S.L. pero solo apareció un DNI de persona física en el texto, ese DNI es del cliente
-        if corp_regex.search(proveedor):
-            nif_proveedor = "A00000000"
-        else:
-            nif_proveedor = person_nifs[0]
+    elif person_nifs and not corp_regex.search(proveedor):
+        nif_proveedor = person_nifs[0]
     else:
-        nif_proveedor = "B00000000"
+        nif_proveedor = "REVISAR"
 
-    # 4. Extraer Fecha de expedición (normalizada a YYYY-MM-DD)
+    # 4. Extraer Fecha de expedición (con o sin "de", y sin inventar la fecha de hoy)
     months_es = {
-        "enero": "01", "febrero": "02", "marzo": "03", "abril": "04",
-        "mayo": "05", "junio": "06", "julio": "07", "agosto": "08",
-        "septiembre": "09", "setiembre": "09", "octubre": "10", "noviembre": "11", "diciembre": "12"
+        "enero": "01", "ene": "01", "febrero": "02", "feb": "02", "marzo": "03", "mar": "03",
+        "abril": "04", "abr": "04", "mayo": "05", "may": "05", "junio": "06", "jun": "06",
+        "julio": "07", "jul": "07", "agosto": "08", "ago": "08", "septiembre": "09",
+        "setiembre": "09", "sep": "09", "octubre": "10", "oct": "10", "noviembre": "11",
+        "nov": "11", "diciembre": "12", "dic": "12"
     }
-    fecha = datetime.date.today().isoformat()
-    date_num_match = re.search(r"\b(\d{2})[/.-](\d{2})[/.-](202\d)\b", text)
-    date_iso_match = re.search(r"\b(202\d)[/.-](\d{2})[/.-](\d{2})\b", text)
+    fecha = "REVISAR"
+    date_num_match = re.search(r"\b(\d{2})[/.-](\d{2})[/.-](20[12]\d)\b", norm_text)
+    date_iso_match = re.search(r"\b(20[12]\d)[/.-](\d{2})[/.-](\d{2})\b", norm_text)
     date_text_match = re.search(
-        r"\b(\d{1,2})\s+de\s+(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre)\s+(?:de\s+|del\s+)?(202\d)\b",
-        text, re.IGNORECASE
+        r"\b(\d{1,2})\s*(?:de\s+)?(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre|ene|feb|mar|abr|may|jun|jul|ago|sep|oct|nov|dic)\.?\s*(?:de\s+|del\s+)?(20[12]\d)\b",
+        norm_text, re.IGNORECASE
     )
     if date_num_match:
         d, m, y = date_num_match.groups()
@@ -392,16 +397,16 @@ def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") ->
         m = months_es.get(m_name.lower(), "01")
         fecha = f"{y}-{m}-{int(d):02d}"
 
-    # 5. Extraer Nº Factura real (DEBE contener al menos un dígito y NO ser fecha ni NIF)
+    # 5. Extraer Nº Factura real (sin inventar F-2026-XXXX ni capturar "A 17")
     num_factura = ""
     inv_num_patterns = [
-        r"\b(?:n[úu]mero\s+de\s+factura|n[º°.]?\s*de\s*factura|factura\s+n[º°úu]m(?:ero)?|n[º°.]?\s*factura|invoice\s*(?:no|number|#)?|fra\.?\s*n[º°.]?)\b\s*[:#.-]?\s*([A-Z0-9][A-Z0-9/_-]{1,22})",
-        r"\b(?:factura|fra|serie)\b\s*[:#.-]\s*([A-Z0-9][A-Z0-9/_-]{2,20})",
-        r"\b([F|A|R|T|INV][-_ /]?(?:202\d[-_ /]?)?\d{2,10})\b",
+        r"\b(?:n[úu]mero\s+de\s+factura|n[º°.]?\s*de\s*factura|factura\s+n[º°úu]m(?:ero)?|n[º°.]?\s*factura|n[º°.]?\s*de\s*venta|invoice\s*(?:no|number|#)?|fra\.?\s*n[º°.]?)\b\s*[:#.-]?\s*([A-Z0-9][A-Z0-9/_-]{2,22})",
+        r"\b(?:factura|fra|serie)\b\s*[:#.-]?\s+([A-Z0-9][A-Z0-9/_-]{4,22})",
+        r"\b(?:recibo\s*n[º°.]?)\s*[:#.-]?\s*([A-Z0-9][A-Z0-9/_-]{3,20})",
     ]
-    blacklist_tokens = set(all_nifs) | {nif_proveedor, "2024", "2025", "2026", "2027"}
+    blacklist_tokens = set(all_nifs) | {nif_proveedor, "2020", "2021", "2022", "2023", "2024", "2025", "2026", "2027"}
     for pat in inv_num_patterns:
-        for m in re.finditer(pat, text, re.IGNORECASE):
+        for m in re.finditer(pat, norm_text, re.IGNORECASE):
             cand = m.group(1).strip(" .,:;-_/")
             if not any(ch.isdigit() for ch in cand):
                 continue
@@ -415,14 +420,11 @@ def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") ->
             break
 
     if not num_factura:
-        num_factura = f"F-{fecha[:4]}-{abs(hash(filename + text[:120])) % 9000 + 1000}"
+        num_factura = "REVISAR"
 
-    # 6. Extraer importes (Base Imponible, % IVA, Cuota IVA, % IRPF, Total)
-    #    REGLA DE ORO: El Total de la factura es el importe Total etiquetado o el importe máximo del documento,
-    #    NUNCA precios unitarios de electricidad (0,07 €/kWh) ni micro-líneas (1,50 €).
+    # 6. Extraer importes y detectar correctamente operaciones exentas (0% IVA)
     def parse_euro_floats(s: str) -> list:
         vals = []
-        # Soporta importes con coma o punto decimal (ej. 34,64 o 1.234,56) que NO vayan seguidos de '%' ni '/kWh'
         for m in re.finditer(r"(?<!\d)(\d{1,3}(?:[.,]\d{3})*[.,]\d{2})(?!\d)\s*(?!%|€/\s*kWh|€/\s*d[íi]a|kWh)", s, re.IGNORECASE):
             raw_num = m.group(1)
             if "," in raw_num and "." in raw_num:
@@ -437,64 +439,59 @@ def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") ->
                 pass
         return vals
 
-    all_amounts = parse_euro_floats(text)
+    all_amounts = parse_euro_floats(norm_text)
 
-    # Detectar tipo de IVA predominante en el texto
-    tipo_iva = 21
-    if re.search(r"\b10(?:[.,]00)?\s*%", text):
-        tipo_iva = 10
-    elif re.search(r"\b4(?:[.,]00)?\s*%", text):
-        tipo_iva = 4
-    elif re.search(r"\b(?:exento|iva\s*0\s*%|0(?:[.,]00)?\s*%\s*iva)\b", text, re.IGNORECASE):
+    has_explicit_iva = bool(re.search(r"\b(?:iva|i\.v\.a\.|21(?:[.,]00)?\s*%|10(?:[.,]00)?\s*%|4(?:[.,]00)?\s*%)\b", norm_text, re.IGNORECASE))
+    is_exempt_doc = bool(re.search(r"\b(?:exento|iva\s*0\s*%|0(?:[.,]00)?\s*%\s*iva|p[óo]liza|seguro|recibos?)\b", norm_text, re.IGNORECASE)) and not has_explicit_iva
+
+    if is_exempt_doc or not has_explicit_iva:
         tipo_iva = 0
+    elif re.search(r"\b10(?:[.,]00)?\s*%", norm_text):
+        tipo_iva = 10
+    elif re.search(r"\b4(?:[.,]00)?\s*%", norm_text):
+        tipo_iva = 4
+    else:
+        tipo_iva = 21
 
-    # Detectar IRPF explícito
     tipo_irpf = 0
-    if re.search(r"(?:irpf|retenci[óo]n).*?\b15(?:[.,]00)?\s*%", text, re.IGNORECASE):
+    if re.search(r"(?:irpf|retenci[óo]n).*?\b15(?:[.,]00)?\s*%", norm_text, re.IGNORECASE):
         tipo_irpf = 15
-    elif re.search(r"(?:irpf|retenci[óo]n).*?\b7(?:[.,]00)?\s*%", text, re.IGNORECASE):
+    elif re.search(r"(?:irpf|retenci[óo]n).*?\b7(?:[.,]00)?\s*%", norm_text, re.IGNORECASE):
         tipo_irpf = 7
 
-    # Buscar el importe TOTAL real de la factura:
-    # 1º Buscar líneas con "Total factura", "Total a pagar", "Importe total", "Total (€)"
     total_candidates = []
     for m in re.finditer(
-        r"(?:total\s+factura|total\s+a\s+pagar|importe\s+total|total\s+con\s+iva|total\s+eur|total\s*\(?€\)?|a\s+pagar)\s*[:€$]?\s*(\d{1,3}(?:[.,]\d{3})*[.,]\d{2})",
-        text, re.IGNORECASE
+        r"(?:total\s+factura|total\s+a\s+pagar|importe\s+total|total\s+con\s+iva|total\s+eur|total\s+euros|total\s*\(?€\)?|a\s+pagar)\s*[:€$]?\s*(\d{1,3}(?:[.,]\d{3})*[.,]\d{2})",
+        norm_text, re.IGNORECASE
     ):
         total_candidates.extend(parse_euro_floats(m.group(1)))
 
-    # Filtrar importes de la factura descartando números que sean exactamente iguales al tipo de IVA (21.0, 10.0, 4.0)
-    # salvo que sea el único importe
     non_rate_amounts = [v for v in all_amounts if v not in (21.0, 10.0, 4.0, 15.0, 7.0)] or all_amounts
     max_doc_amount = max(non_rate_amounts) if non_rate_amounts else 0.0
 
-    # Buscar trío exacto (Base, Cuota IVA, Total) de MAYOR A MENOR importe (anclado cerca del total de la factura)
     matched_triplet = None
-    unique_desc = sorted(set(non_rate_amounts), reverse=True)
-    amount_set = set(all_amounts)
-
-    for t_cand in unique_desc:
-        # No considerar como Total de la factura micro-importes (< 2€ o < 40% del importe máximo de la factura)
-        if max_doc_amount >= 5.0 and (t_cand < 2.0 or t_cand < max_doc_amount * 0.45):
-            continue
-        for rate in (tipo_iva, 21, 10, 4):
-            for b_cand in unique_desc:
-                if b_cand >= t_cand:
-                    continue
-                c_expected = round(b_cand * (rate / 100.0), 2)
-                irpf_expected = round(b_cand * (tipo_irpf / 100.0), 2)
-                t_expected = round(b_cand + c_expected - irpf_expected, 2)
-                if abs(t_cand - t_expected) <= 0.02:
-                    # Comprobar si la cuota de IVA también aparece en el documento o si t_cand es el máximo
-                    has_cuota_in_doc = any(abs(a - c_expected) <= 0.02 for a in amount_set)
-                    if has_cuota_in_doc or t_cand == max_doc_amount or (total_candidates and t_cand in total_candidates):
-                        matched_triplet = (b_cand, rate, round(t_cand - b_cand + irpf_expected, 2), t_cand)
-                        break
+    if tipo_iva > 0:
+        unique_desc = sorted(set(non_rate_amounts), reverse=True)
+        amount_set = set(all_amounts)
+        for t_cand in unique_desc:
+            if max_doc_amount >= 5.0 and (t_cand < 2.0 or t_cand < max_doc_amount * 0.45):
+                continue
+            for rate in (tipo_iva, 21, 10, 4):
+                for b_cand in unique_desc:
+                    if b_cand >= t_cand:
+                        continue
+                    c_expected = round(b_cand * (rate / 100.0), 2)
+                    irpf_expected = round(b_cand * (tipo_irpf / 100.0), 2)
+                    t_expected = round(b_cand + c_expected - irpf_expected, 2)
+                    if abs(t_cand - t_expected) <= 0.02:
+                        has_cuota_in_doc = any(abs(a - c_expected) <= 0.02 for a in amount_set)
+                        if has_cuota_in_doc or t_cand == max_doc_amount or (total_candidates and t_cand in total_candidates):
+                            matched_triplet = (b_cand, rate, round(t_cand - b_cand + irpf_expected, 2), t_cand)
+                            break
+                if matched_triplet:
+                    break
             if matched_triplet:
                 break
-        if matched_triplet:
-            break
 
     if matched_triplet:
         base_imponible, tipo_iva, cuota_iva, total = matched_triplet
@@ -512,14 +509,16 @@ def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") ->
         cuota_iva = round(base_imponible * (tipo_iva / 100.0), 2)
         cuota_irpf = round(base_imponible * (tipo_irpf / 100.0), 2)
         diff = round(total - (base_imponible + cuota_iva - cuota_irpf), 2)
-        if abs(diff) <= 0.05 and total > 0:
+        if abs(diff) <= 0.05 and total > 0 and tipo_iva > 0:
             cuota_iva = round(cuota_iva + diff, 2)
 
     # Clasificar concepto contable según palabras clave del PDF
-    if any(k in low_text for k in ("fibra", "móvil", "movil", "telef", "vodafone", "movistar", "orange", "digi", "internet")):
+    if any(k in low_text for k in ("fibra", "móvil", "movil", "telef", "vodafone", "movistar", "o2online", "tarifa o2", "orange", "digi", "internet")):
         concepto = "Suministros telecomunicaciones e Internet (Cta. 628)"
     elif any(k in low_text for k in ("luz", "electric", "endesa", "iberdrola", "naturgy", "octopus", "fenosa", "kwh", "peaje")):
         concepto = "Suministros energéticos / Electricidad (Cta. 628)"
+    elif any(k in low_text for k in ("seguro", "póliza", "poliza", "axa", "mapfre", "allianz", "mutua")):
+        concepto = "Primas de seguros (Cta. 625)"
     elif any(k in low_text for k in ("hosting", "cloud", "aws", "amazon", "google", "software", "licencia", "servidor", "dominio")):
         concepto = "Servicios informáticos y Software SaaS (Cta. 629)"
     elif any(k in low_text for k in ("abogado", "asesor", "gestor", "notar", "consultor", "honorarios", "jurídic", "pericial")):
@@ -545,7 +544,7 @@ def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") ->
         "total": round(base_imponible + cuota_iva - cuota_irpf, 2),
         "categoria_aeat": concepto,
         "deducible_100": True,
-        "verifactu_status": "Verificado - Huella AEAT generada"
+        "verifactu_status": "Verificado - Huella generada"
     }
 
 
@@ -788,7 +787,7 @@ class VeriFastHandler(BaseHTTPRequestHandler):
         elif clean_path == "/api/health":
             self._send_json({
                 "status": "ok",
-                "service": "VeriFast AEAT Fiscal Engine v4.3 (EU-Frankfurt)",
+                "service": "VeriFast AEAT Fiscal Engine v4.4 (EU-Frankfurt)",
                 "region": "eu-central-frankfurt",
             })
 
