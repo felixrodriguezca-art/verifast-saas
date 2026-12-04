@@ -150,10 +150,10 @@ LEGAL_PAGES = {
         </section>
 
         <section class="space-y-2">
-          <h2 class="text-lg font-bold text-white">4. Destinatarios y Subencargados Técnicos del Servicio</h2>
-          <p>Para operar la infraestructura técnica con garantías de disponibilidad y seguridad, VeriFast.es utiliza únicamente los siguientes proveedores de primer nivel:</p>
+          <h2 class="text-lg font-bold text-white">4. Ubicación Europea del Servidor y Subencargados Técnicos</h2>
+          <p>Para operar la infraestructura técnica con las máximas garantías de soberanía y protección de datos dentro del Espacio Económico Europeo (EEE), VeriFast.es utiliza los siguientes proveedores:</p>
           <ul class="list-disc pl-5 space-y-1.5">
-            <li><strong>Render Services, Inc. (Render):</strong> Proveedor de infraestructura cloud donde se ejecuta en memoria la aplicación web Python, sujeto a acuerdos de procesamiento de datos (DPA), Cláusulas Contractuales Tipo (SCC) aprobadas por la Comisión Europea y adherido al Marco de Privacidad de Datos UE-EE. UU. (<em>EU-U.S. Data Privacy Framework</em>).</li>
+            <li><strong>Alojamiento en la Unión Europea — Render Services, Inc. (Región Frankfurt, Alemania — EU Central):</strong> El servidor de producción de VeriFast.es corre físicamente en el centro de datos de <strong>Frankfurt (Alemania, Unión Europea)</strong>, garantizando que el procesamiento en memoria RAM de las facturas no sale del Espacio Económico Europeo, bajo acuerdo de procesamiento de datos (DPA) conforme al RGPD.</li>
             <li><strong>Stripe Payments Europe, Limited (Stripe):</strong> Entidad de pago regulada con sede en la Unión Europea (Dublín, Irlanda) y certificación de seguridad PCI-DSS Nivel 1, encargada del procesamiento de pagos y facturación.</li>
             <li><strong>Hostinger International Ltd.:</strong> Proveedor europeo (Chipre/Lituania, UE) de alojamiento del buzón de soporte corporativo <code>info@verifast.es</code>.</li>
           </ul>

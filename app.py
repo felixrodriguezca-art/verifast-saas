@@ -40,7 +40,7 @@ load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 PORT = int(os.getenv("PORT", "8765"))
 HOST = os.getenv("HOST", "0.0.0.0" if os.getenv("PORT") else "127.0.0.1")
-PUBLIC_URL = os.getenv("RENDER_EXTERNAL_URL", "https://verifast-es.onrender.com")
+PUBLIC_URL = os.getenv("RENDER_EXTERNAL_URL", "https://verifast.es")
 GOOGLE_SITE_VERIFICATION = os.getenv("GOOGLE_SITE_VERIFICATION", "")
 
 VALID_LICENSES = {
@@ -788,8 +788,8 @@ class VeriFastHandler(BaseHTTPRequestHandler):
         elif clean_path == "/api/health":
             self._send_json({
                 "status": "ok",
-                "service": "VeriFast AEAT Fiscal Engine v4.2",
-                "ai_enabled": True,
+                "service": "VeriFast AEAT Fiscal Engine v4.3 (EU-Frankfurt)",
+                "region": "eu-central-frankfurt",
             })
 
         elif clean_path == "/api/stats":
