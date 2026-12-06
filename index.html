@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="es">
 <head>
   <meta charset="UTF-8" />
@@ -20,7 +20,7 @@
     "url": "https://verifast.es",
     "applicationCategory": "BusinessApplication, FinanceApplication",
     "operatingSystem": "Web",
-    "description": "Software web de automatización fiscal en España que convierte facturas PDF al Libro Registro Oficial de la AEAT en Excel (.xlsx con casillas Modelo 303 y 130) y genera facturas con código QR VeriFactu SHA-256 y XML Facturae 3.2.2.",
+    "description": "Software web de automatización fiscal en España que convierte facturas PDF al Libro Registro Oficial de la AEAT en Excel (.xlsx con casillas Modelo 303 y 130) y genera facturas con huella digital SHA-256 y XML Facturae 3.2.2.",
     "offers": {
       "@type": "AggregateOffer",
       "lowPrice": "19.00",
@@ -130,7 +130,7 @@
           </div>
           <h3 class="text-lg sm:text-xl font-bold text-white">Arrastra tus facturas en PDF o pruébalo desde el móvil</h3>
           <p class="text-sm text-slate-400 mt-1">
-            Extraemos automáticamente Fecha, Nº Factura, NIF/CIF, Razón Social, Base, IVA (21%, 10%, 4%), IRPF y Huella VeriFactu, y descargamos tu Excel AEAT de muestra gratis (máx. 3 facturas).
+            Extraemos automáticamente Fecha, Nº Factura, NIF/CIF, Razón Social, Base, IVA (21%, 10%, 4%), IRPF y Huella Digital SHA-256, y descargamos tu Excel AEAT de muestra gratis (máx. 3 facturas).
           </p>
           <div class="mt-5 flex flex-wrap items-center justify-center gap-3">
             <button onclick="document.getElementById('pdfInput').click()" class="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold px-5 py-2.5 rounded-xl text-sm transition shadow-lg shadow-emerald-500/20">
@@ -199,7 +199,7 @@
                 <th class="py-3 px-3 text-right">IVA</th>
                 <th class="py-3 px-3 text-right">IRPF</th>
                 <th class="py-3 px-3 text-right">Total (€)</th>
-                <th class="py-3 px-3">Huella VeriFactu</th>
+                <th class="py-3 px-3">Huella Digital SHA-256</th>
                 <th class="py-3 px-2 text-center"></th>
               </tr>
             </thead>
@@ -284,7 +284,7 @@
         </div>
 
         <button onclick="generateVeriFactuInvoice()" class="w-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold py-3 rounded-xl text-sm transition shadow-lg shadow-emerald-500/20">
-          ⚡ Generar Factura con QR VeriFactu + Huella AEAT
+          ⚡ Generar Borrador con QR Auxiliar + Huella SHA-256
         </button>
       </div>
 
@@ -480,7 +480,7 @@
 
       <div class="mt-4 bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-2 text-xs text-slate-300">
         <div>✓ Descarga inmediata del Excel Oficial Libro Registro AEAT</div>
-        <div>✓ Procesamiento ilimitado de facturas PDF + QR VeriFactu</div>
+        <div>✓ Procesamiento ilimitado de facturas PDF + Huella SHA-256</div>
         <div>✓ Factura deducible (100% gasto fiscal para autónomos/pymes)</div>
       </div>
 
@@ -530,7 +530,7 @@
         <div>
           <h4 class="font-bold text-white text-sm mb-1">2. Condiciones del Servicio y Responsabilidad Tributaria</h4>
           <p>
-            VeriFast.es es una herramienta informática de asistencia contable, generación de huellas encadenadas SHA-256 VeriFactu y exportación de libros registro en formato compatible con la Agencia Tributaria (AEAT).
+            VeriFast.es es una herramienta informática de asistencia contable, generación de huellas digitales SHA-256 y exportación de libros registro en formato compatible con la Agencia Tributaria (AEAT).
             El usuario o su asesoría fiscal pueden revisar y editar libremente cualquier celda en la tabla interactiva antes de exportar el archivo definitivo para la presentación de los Modelos 303, 130 o 111.
           </p>
         </div>
@@ -574,7 +574,7 @@
       <span>·</span>
       <a href="/modelo-303-excel-autonomos" class="hover:text-emerald-400 transition">Calcular Modelo 303 y 130 en Excel</a>
       <span>·</span>
-      <a href="/generador-qr-verifactu-gratis" class="hover:text-emerald-400 transition">Generador Facturas QR VeriFactu</a>
+      <a href="/generador-qr-verifactu-gratis" class="hover:text-emerald-400 transition">Utilidad Auxiliar QR + SHA-256</a>
       <span>·</span>
       <a href="/libro-registro-facturas-recibidas-excel" class="hover:text-emerald-400 transition">Libro Registro Facturas Recibidas AEAT</a>
     </div>
@@ -1019,7 +1019,7 @@
 
     function downloadFacturaeXML() {
       if (!isProUnlocked) {
-        openPaywallModal('Descargar XML Facturae 3.2.2 + VeriFactu — 19 €');
+        openPaywallModal('Descargar XML Facturae 3.2.2 + Huella SHA-256 — 19 €');
         return;
       }
       if (!lastGeneratedXML) {
@@ -1096,3 +1096,5 @@
   </script>
 </body>
 </html>
+
+
