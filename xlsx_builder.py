@@ -106,7 +106,7 @@ def build_aeat_xlsx(invoices: list, is_free_sample: bool = False) -> bytes:
     # Fila 1: Banner Título
     sheet1_rows.append(
         '<row r="1" ht="28" customHeight="1">'
-        + cell_str(1, 1, "LIBRO REGISTRO OFICIAL DE FACTURAS Y GASTOS (ART. 64 RIVA - AEAT)", style=1)
+        + cell_str(1, 1, "LIBRO REGISTRO DE FACTURAS Y GASTOS (ESTRUCTURA COMPATIBLE AEAT - ART. 64 RIVA)", style=1)
         + "".join(cell_str(1, c, "", style=1) for c in range(2, 15))
         + "</row>"
     )
@@ -168,7 +168,7 @@ def build_aeat_xlsx(invoices: list, is_free_sample: bool = False) -> bytes:
         row_xml += cell_int(r, 11, t_irpf_inv, style=7)
         row_xml += cell_formula(r, 12, f"ROUND(H{r}*K{r}/100,2)", c_irpf_inv, style=6)
         row_xml += cell_formula(r, 13, f"ROUND(H{r}+J{r}-L{r},2)", tot_inv, style=6)
-        row_xml += cell_str(r, 14, inv.get("huella_verifactu", ""), style=4)
+        row_xml += cell_str(r, 14, inv.get("huella_sha256", ""), style=4)
         row_xml += "</row>"
         sheet1_rows.append(row_xml)
 
@@ -255,7 +255,7 @@ def build_aeat_xlsx(invoices: list, is_free_sample: bool = False) -> bytes:
     s2.append('<row r="3" ht="10" customHeight="1"/>')
     s2.append(
         '<row r="4" ht="24" customHeight="1">'
-        + cell_str(4, 1, "Modelo Oficial AEAT", style=3)
+        + cell_str(4, 1, "Modelo AEAT", style=3)
         + cell_str(4, 2, "Casilla / Concepto Tributario", style=3)
         + cell_str(4, 3, "Tramo / Tipo", style=3)
         + cell_str(4, 4, "Base Imponible (€)", style=3)

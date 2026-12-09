@@ -70,7 +70,6 @@ FUNNEL_STATS = {
     "seo_page_views": 0,
     "demo_loads": 0,
     "pdfs_extracted": 0,
-    "verifactu_generated": 0,
     "free_sample_excel_exports": 0,
     "pro_excel_exports": 0,
     "excel_exports": 0,
@@ -110,9 +109,9 @@ KNOWN_CORPORATE_CIFS = {
 }
 
 
-def compute_verifactu_hash(nif_emisor: str, num_factura: str, fecha: str, cuota_iva: float, total: float, prev_hash: str = "") -> str:
+def compute_integrity_hash(nif_emisor: str, num_factura: str, fecha: str, cuota_iva: float, total: float, prev_hash: str = "") -> str:
     """
-    Calcula la huella SHA-256 encadenada siguiendo el estándar técnico VeriFactu de la AEAT.
+    Calcula la huella digital SHA-256 de control de integridad para el registro contable.
     """
     payload = (
         f"IDEmisorFactura={str(nif_emisor).strip().upper()}&"
@@ -124,50 +123,6 @@ def compute_verifactu_hash(nif_emisor: str, num_factura: str, fecha: str, cuota_
         f"Huella={str(prev_hash).strip()}"
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest().upper()
-
-
-def build_aeat_qr_url(nif_emisor: str, num_factura: str, fecha: str, total: float, huella: str) -> str:
-    """Genera la URL oficial de cotejo VeriFactu de la AEAT para el código QR."""
-    params = urllib.parse.urlencode({
-        "nif": str(nif_emisor).strip().upper(),
-        "numserie": str(num_factura).strip(),
-        "fecha": str(fecha).strip(),
-        "importe": f"{float(total):.2f}",
-        "huella": huella[:16]
-    })
-    return f"https://www2.agenciatributaria.gob.es/wlpl/TIKE-CONT/ValidarQR?{params}"
-
-
-def generate_local_qr_svg_data_uri(url: str) -> str:
-    """
-    Genera el código QR en formato SVG vectorial 100% en memoria RAM local (sin enviar datos a terceros).
-    Usa segno (ISO/IEC 18004) en producción y matriz SVG determinista de respaldo si no está instalado en local.
-    """
-    try:
-        import segno
-        buf = io.BytesIO()
-        qr = segno.make(url, error="m")
-        qr.save(buf, kind="svg", scale=3, border=1, dark="#0f172a", light="#ffffff")
-        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
-        return f"data:image/svg+xml;base64,{b64}"
-    except Exception:
-        # Respaldo local sin red ni librerías adicionales
-        digest = hashlib.sha256(url.encode("utf-8")).digest()
-        rects = [
-            '<rect width="21" height="21" fill="#ffffff"/>',
-            '<path d="M1,1h7v7h-7z M2,2v5h5v-5z M3,3h3v3h-3z M13,1h7v7h-7z M14,2v5h5v-5z M15,3h3v3h-3z M1,13h7v7h-7z M2,14v5h5v-5z M3,15h3v3h-3z" fill="#0f172a"/>'
-        ]
-        bit_idx = 0
-        for y in range(1, 20):
-            for x in range(1, 20):
-                if (x <= 8 and y <= 8) or (x >= 12 and y <= 8) or (x <= 8 and y >= 12):
-                    continue
-                byte_val = digest[(bit_idx // 8) % len(digest)]
-                if (byte_val >> (bit_idx % 8)) & 1:
-                    rects.append(f'<rect x="{x}" y="{y}" width="1" height="1" fill="#0f172a"/>')
-                bit_idx += 1
-        svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 21" shape-rendering="crispEdges">{"".join(rects)}</svg>'
-        return "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii")
 
 
 def extract_text_from_pdf_bytes(pdf_bytes: bytes) -> str:
@@ -544,86 +499,16 @@ def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") ->
         "total": round(base_imponible + cuota_iva - cuota_irpf, 2),
         "categoria_aeat": concepto,
         "deducible_100": True,
-        "verifactu_status": "Verificado - Huella generada"
+        "integrity_status": "Verificado - Huella generada"
     }
 
 
 def analyze_invoice_with_ai_or_fallback(text: str, filename: str = "factura.pdf", pdf_bytes: bytes = b"") -> dict:
     """
-    Ejecuta el motor determinista fiscal español v3 y, si hay créditos de Gemini disponibles,
-    enriquece la extracción validando que nunca se pierdan los importes ni el CIF societario.
+    Ejecuta el motor determinista fiscal español en memoria RAM sin llamadas a IAs externas.
     """
     heuristic_res = heuristic_parse_spanish_invoice(text, filename)
     return heuristic_res
-
-
-def generate_facturae_xml(inv: dict) -> str:
-    """Genera un XML estructurado siguiendo el esquema Facturae 3.2.2 + extensión VeriFactu."""
-    return f"""<?xml version="1.0" encoding="UTF-8"?>
-<fe:Facturae xmlns:fe="http://www.facturae.gob.es/formato/Versiones/Facturaev3_2_2.xml">
-  <FileHeader>
-    <SchemaVersion>3.2.2</SchemaVersion>
-    <Modality>I</Modality>
-    <InvoiceIssuerType>EM</InvoiceIssuerType>
-  </FileHeader>
-  <Parties>
-    <SellerParty>
-      <TaxIdentification>
-        <PersonTypeCode>J</PersonTypeCode>
-        <ResidenceTypeCode>R</ResidenceTypeCode>
-        <TaxIdentificationNumber>{inv.get('nif_emisor', 'B12345678')}</TaxIdentificationNumber>
-      </TaxIdentification>
-      <LegalEntity>
-        <CorporateName>{inv.get('nombre_emisor', 'Emisor S.L.')}</CorporateName>
-      </LegalEntity>
-    </SellerParty>
-    <BuyerParty>
-      <TaxIdentification>
-        <PersonTypeCode>J</PersonTypeCode>
-        <ResidenceTypeCode>R</ResidenceTypeCode>
-        <TaxIdentificationNumber>{inv.get('nif_cliente', 'B87654321')}</TaxIdentificationNumber>
-      </TaxIdentification>
-      <LegalEntity>
-        <CorporateName>{inv.get('nombre_cliente', 'Cliente S.L.')}</CorporateName>
-      </LegalEntity>
-    </BuyerParty>
-  </Parties>
-  <Invoices>
-    <Invoice>
-      <InvoiceHeader>
-        <InvoiceNumber>{inv.get('num_factura', 'F-2026-001')}</InvoiceNumber>
-        <InvoiceDocumentType>FC</InvoiceDocumentType>
-        <InvoiceClass>OO</InvoiceClass>
-      </InvoiceHeader>
-      <InvoiceIssueData>
-        <IssueDate>{inv.get('fecha', '2026-11-18')}</IssueDate>
-        <InvoiceCurrencyCode>EUR</InvoiceCurrencyCode>
-      </InvoiceIssueData>
-      <TaxesOutputs>
-        <Tax>
-          <TaxTypeCode>01</TaxTypeCode>
-          <TaxRate>{inv.get('tipo_iva', 21):.2f}</TaxRate>
-          <TaxableBase><TotalAmount>{inv.get('base_imponible', 100.0):.2f}</TotalAmount></TaxableBase>
-          <TaxAmount><TotalAmount>{inv.get('cuota_iva', 21.0):.2f}</TotalAmount></TaxAmount>
-        </Tax>
-      </TaxesOutputs>
-      <InvoiceTotals>
-        <TotalGrossAmount>{inv.get('base_imponible', 100.0):.2f}</TotalGrossAmount>
-        <TotalTaxOutputs>{inv.get('cuota_iva', 21.0):.2f}</TotalTaxOutputs>
-        <TotalTaxesWithheld>{inv.get('cuota_irpf', 0.0):.2f}</TotalTaxesWithheld>
-        <InvoiceTotal>{inv.get('total', 121.0):.2f}</InvoiceTotal>
-      </InvoiceTotals>
-      <AdditionalData>
-        <Extensions>
-          <VeriFactuAEAT>
-            <HuellaSHA256>{inv.get('huella', '')}</HuellaSHA256>
-            <URLValidacionQR>{inv.get('qr_url', '')}</URLValidacionQR>
-          </VeriFactuAEAT>
-        </Extensions>
-      </AdditionalData>
-    </Invoice>
-  </Invoices>
-</fe:Facturae>"""
 
 
 def _get_quota_bucket(key: str) -> dict:
@@ -787,7 +672,7 @@ class VeriFastHandler(BaseHTTPRequestHandler):
         elif clean_path == "/api/health":
             self._send_json({
                 "status": "ok",
-                "service": "VeriFast AEAT Fiscal Engine v4.4 (EU-Frankfurt)",
+                "service": "VeriFast Fiscal Engine v5.0 (EU-Frankfurt)",
                 "region": "eu-central-frankfurt",
             })
 
@@ -858,66 +743,19 @@ class VeriFastHandler(BaseHTTPRequestHandler):
                 extracted_text = raw_text
 
             invoice_data = analyze_invoice_with_ai_or_fallback(extracted_text, filename, pdf_bytes)
-            huella = compute_verifactu_hash(
+            huella = compute_integrity_hash(
                 invoice_data["nif"],
                 invoice_data["num_factura"],
                 invoice_data["fecha"],
                 invoice_data["cuota_iva"],
                 invoice_data["total"],
             )
-            invoice_data["huella_verifactu"] = huella
+            invoice_data["huella_sha256"] = huella
             updated_usage = self._get_usage_counts(ip_key, sid_key)
             self._send_json({
                 "ok": True,
                 "invoice": invoice_data,
                 "remaining_free_pdfs": max(0, MAX_FREE_REAL_PDFS - updated_usage["real_pdfs"])
-            }, set_sid=cookie_to_set)
-
-        elif self.path == "/api/generate-verifactu":
-            FUNNEL_STATS["verifactu_generated"] += 1
-            nif_emisor = payload.get("nif_emisor", "B12345678")
-            nombre_emisor = payload.get("nombre_emisor", "Autónomo / Pyme S.L.")
-            nif_cliente = payload.get("nif_cliente", "B98765432")
-            nombre_cliente = payload.get("nombre_cliente", "Cliente Comercial S.L.")
-            num_factura = payload.get("num_factura", "F-2026-0001")
-            fecha = payload.get("fecha", datetime.date.today().isoformat())
-            concepto = payload.get("concepto", "Servicios profesionales")
-            base = float(payload.get("base_imponible", 1000.0))
-            tipo_iva = int(payload.get("tipo_iva", 21))
-            tipo_irpf = int(payload.get("tipo_irpf", 15))
-            prev_hash = payload.get("prev_hash", "0000000000000000000000000000000000000000000000000000000000000000")
-
-            cuota_iva = round(base * (tipo_iva / 100.0), 2)
-            cuota_irpf = round(base * (tipo_irpf / 100.0), 2)
-            total = round(base + cuota_iva - cuota_irpf, 2)
-
-            huella = compute_verifactu_hash(nif_emisor, num_factura, fecha, cuota_iva, total, prev_hash)
-            qr_url = build_aeat_qr_url(nif_emisor, num_factura, fecha, total, huella)
-            qr_svg_uri = generate_local_qr_svg_data_uri(qr_url)
-
-            inv_record = {
-                "nif_emisor": nif_emisor,
-                "nombre_emisor": nombre_emisor,
-                "nif_cliente": nif_cliente,
-                "nombre_cliente": nombre_cliente,
-                "num_factura": num_factura,
-                "fecha": fecha,
-                "concepto": concepto,
-                "base_imponible": base,
-                "tipo_iva": tipo_iva,
-                "cuota_iva": cuota_iva,
-                "tipo_irpf": tipo_irpf,
-                "cuota_irpf": cuota_irpf,
-                "total": total,
-                "huella": huella,
-                "qr_url": qr_url,
-                "qr_svg_data_uri": qr_svg_uri,
-            }
-            xml_content = generate_facturae_xml(inv_record)
-            self._send_json({
-                "ok": True,
-                "invoice": inv_record,
-                "facturae_xml": xml_content
             }, set_sid=cookie_to_set)
 
         elif self.path == "/api/export-aeat":
@@ -964,7 +802,7 @@ class VeriFastHandler(BaseHTTPRequestHandler):
 
             FUNNEL_STATS["excel_exports"] += 1
             for inv in invoices:
-                inv["huella_verifactu"] = compute_verifactu_hash(
+                inv["huella_sha256"] = compute_integrity_hash(
                     inv.get("nif", "B00000000"),
                     inv.get("num_factura", "F-001"),
                     inv.get("fecha", datetime.date.today().isoformat()),
@@ -980,7 +818,7 @@ class VeriFastHandler(BaseHTTPRequestHandler):
                 "ok": True,
                 "is_free_sample": not is_pro_valid,
                 "xlsx_base64": xlsx_b64,
-                "filename": f"Libro_Registro_Oficial_AEAT_{datetime.date.today().isoformat()}{suffix}.xlsx"
+                "filename": f"Libro_Registro_Excel_{datetime.date.today().isoformat()}{suffix}.xlsx"
             }, set_sid=cookie_to_set)
         else:
             self.send_error(404, "Endpoint no encontrado")

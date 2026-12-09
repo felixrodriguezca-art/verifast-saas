@@ -84,12 +84,12 @@ LEGAL_PAGES = {
 
         <section class="space-y-2">
           <h2 class="text-lg font-bold text-white">2. Objeto y Ámbito de Aplicación</h2>
-          <p>El presente Aviso Legal regula el acceso, navegación y uso del sitio web <strong>https://verifast.es</strong>, que pone a disposición de autónomos, pymes y profesionales una herramienta informática web para la extracción automatizada de datos contables a partir de documentos PDF, generación de libros registro en formato Excel (<code>.xlsx</code>) y una utilidad auxiliar de códigos QR y estructuras XML Facturae (sin constituir un software certificado VeriFactu) (<code>.xml</code>).</p>
+          <p>El presente Aviso Legal regula el acceso, navegación y uso del sitio web <strong>https://verifast.es</strong>, que pone a disposición de autónomos, pymes y profesionales una herramienta informática web para la extracción automatizada de datos contables a partir de documentos PDF y la generación de libros registro en formato Excel (<code>.xlsx</code>).</p>
         </section>
 
         <section class="space-y-2">
           <h2 class="text-lg font-bold text-white">3. Propiedad Intelectual e Industrial</h2>
-          <p>El código fuente, diseño gráfico, algoritmos de análisis documental, estructura de plantillas OpenXML, textos e interfaz de usuario que conforman VeriFast.es son titularidad exclusiva de su creador y están protegidos por la legislación española e internacional sobre propiedad intelectual e industrial. Queda prohibida su reproducción, distribución, ingeniería inversa o comercialización no autorizada. Los documentos PDF subidos por el usuario y los archivos Excel o XML resultantes pertenecen en todo momento de forma exclusiva al propio usuario.</p>
+          <p>El código fuente, diseño gráfico, algoritmos de análisis documental, estructura de plantillas OpenXML, textos e interfaz de usuario que conforman VeriFast.es son titularidad exclusiva de su creador y están protegidos por la legislación española e internacional sobre propiedad intelectual e industrial. Queda prohibida su reproducción, distribución, ingeniería inversa o comercialización no autorizada. Los documentos PDF subidos por el usuario y los archivos Excel resultantes pertenecen en todo momento de forma exclusiva al propio usuario.</p>
         </section>
 
         <section class="space-y-2">
@@ -114,8 +114,7 @@ LEGAL_PAGES = {
           <p><strong>VeriFast.es</strong> ha sido diseñado bajo el principio de privacidad desde el diseño (Art. 25 RGPD):</p>
           <ul class="list-disc pl-5 space-y-1 text-slate-200">
             <li><strong>100 % Procesamiento local sin APIs de IA de terceros:</strong> La lectura y extracción de datos de los PDFs se ejecuta íntegramente en nuestro propio servidor Python mediante la librería de código abierto <code>pypdf</code> y reglas deterministas propias. <strong>Jamás se envía ningún documento ni texto a OpenAI, Google Gemini ni servicios externos de OCR.</strong></li>
-            <li><strong>100 % en Memoria RAM (Sin escritura en disco ni base de datos):</strong> Los archivos PDF y los libros Excel generados se procesan exclusivamente en buffers de memoria volátil (<code>io.BytesIO</code>) y <strong>se destruyen de forma inmediata y automática</strong> en cuanto concluye la petición HTTP.</li>
-            <li><strong>Generación local de QR auxiliar:</strong> Incluso los códigos QR de la pestaña auxiliar se generan localmente en formato vectorial SVG sin transmitir datos de facturación a servidores externos de QR.</li>
+            <li><strong>Procesamiento efímero en Memoria RAM (Sin almacenamiento en disco ni base de datos):</strong> Los archivos PDF y los libros Excel generados se procesan exclusivamente en buffers de memoria volátil (<code>io.BytesIO</code>) y <strong>se destruyen de forma inmediata y automática</strong> en cuanto concluye la petición HTTP.</li>
           </ul>
         </section>
 
@@ -133,7 +132,7 @@ LEGAL_PAGES = {
           <h2 class="text-lg font-bold text-white">2. Cláusula de Encargado del Tratamiento sobre Facturas Subidas (Art. 28 RGPD)</h2>
           <p>Cuando el usuario (autónomo, sociedad mercantil o gestoría, en su condición de <em>Responsable del Tratamiento</em>) utiliza VeriFast.es para procesar facturas recibidas o emitidas que puedan contener datos personales de terceros (tales como nombres, NIFs o direcciones de sus propios clientes, proveedores o profesionales independientes), el titular de VeriFast.es actúa exclusivamente en calidad de <strong>Encargado del Tratamiento</strong> conforme al artículo 28 del RGPD, asumiendo las siguientes obligaciones contractuales:</p>
           <ul class="list-disc pl-5 space-y-1.5">
-            <li><strong>Finalidad exclusiva:</strong> Tratar los datos contenidos en el documento únicamente siguiendo la instrucción técnica automatizada del usuario consistente en extraer los campos fiscales y devolver el archivo Excel (<code>.xlsx</code>) o XML (<code>Facturae</code>) en esa misma respuesta web.</li>
+            <li><strong>Finalidad exclusiva:</strong> Tratar los datos contenidos en el documento únicamente siguiendo la instrucción técnica automatizada del usuario consistente en extraer los campos fiscales y devolver el archivo Excel (<code>.xlsx</code>) en esa misma respuesta web.</li>
             <li><strong>Ausencia de conservación (Supresión instantánea):</strong> No almacenar copias temporales en disco duro, no registrar el contenido de las facturas en logs ni bases de datos, y destruir los bytes en memoria RAM al finalizar los milisegundos de ejecución de la solicitud.</li>
             <li><strong>Confidencialidad y no cesión:</strong> No comunicar, ceder ni transferir el contenido de las facturas a ningún tercero, ni utilizarlo para entrenar modelos algorítmicos.</li>
             <li><strong>Seguridad técnica (Art. 32 RGPD):</strong> Todas las comunicaciones entre el navegador del usuario y el servidor viajan cifradas extremo a extremo mediante protocolo seguro HTTPS / TLS 1.3.</li>
@@ -190,9 +189,9 @@ LEGAL_PAGES = {
           <h2 class="text-lg font-bold text-white">3. Planes, Precios e Impuestos</h2>
           <p>Todos los precios publicados en VeriFast.es se expresan en euros (€) e <strong>incluyen el IVA aplicable (precio final cerrado sin recargos adicionales en pasarela)</strong>:</p>
           <ul class="list-disc pl-5 space-y-1.5">
-            <li><strong>Muestra Gratuita (0,00 €):</strong> Permite procesar hasta 3 facturas reales en PDF y descargar 1 archivo Excel (<code>.xlsx</code>) oficial de muestra limitado a 3 registros para evaluar íntegramente la herramienta antes de comprar.</li>
-            <li><strong>Pase Trimestral Express (19,00 € IVA incluido):</strong> <strong>Pago único puntual sin suscripción ni renovación automática.</strong> Habilita el procesamiento de hasta 150 facturas PDF, exportación completa a Excel AEAT y utilidad auxiliar de QR y XML Facturae durante un trimestre (90 días).</li>
-            <li><strong>Licencia Autónomo Pro Anual (49,00 €/año IVA incluido):</strong> Licencia anual para un autónomo o pyme con procesamiento ilimitado de facturas PDF, exportación Excel AEAT y XML Facturae durante 12 meses. Sin permanencia: la renovación anual gestionada por Stripe puede cancelarse en cualquier momento previo al vencimiento escribiendo a <a href="mailto:info@verifast.es" class="text-emerald-400 underline">info@verifast.es</a>.</li>
+            <li><strong>Muestra Gratuita (0,00 €):</strong> Permite procesar hasta 3 facturas reales en PDF y descargar 1 archivo Excel Libro Registro (<code>.xlsx</code>) de muestra limitado a 3 registros para evaluar íntegramente la herramienta antes de comprar.</li>
+            <li><strong>Pase Trimestral Express (19,00 € IVA incluido):</strong> <strong>Pago único puntual sin suscripción ni renovación automática.</strong> Habilita el procesamiento de hasta 150 facturas PDF y la exportación completa a Excel Libro Registro (compatible AEAT) durante un trimestre (90 días).</li>
+            <li><strong>Licencia Autónomo Pro Anual (49,00 €/año IVA incluido):</strong> Licencia anual para un autónomo o pyme con procesamiento ilimitado de facturas PDF y exportación a Excel Libro Registro (compatible AEAT) durante 12 meses. Sin permanencia: la renovación anual gestionada por Stripe puede cancelarse en cualquier momento previo al vencimiento escribiendo a <a href="mailto:info@verifast.es" class="text-emerald-400 underline">info@verifast.es</a>.</li>
             <li><strong>Licencia Gestoría / Agencia Multi-NIF (99,00 €/año IVA incluido):</strong> Licencia anual profesional para despachos, gestorías o titulares con múltiples sociedades/NIFs ilimitados durante 12 meses, igualmente sin permanencia y cancelable en cualquier momento previo a su renovación anual.</li>
           </ul>
         </section>

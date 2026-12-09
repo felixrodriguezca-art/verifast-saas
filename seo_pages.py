@@ -128,7 +128,7 @@ def _render_seo_template(
     <section class="bg-emerald-500/10 border border-emerald-500/30 rounded-2xl p-8 text-center space-y-4">
       <h2 class="text-2xl font-extrabold text-white">Pruébalo ahora mismo con tus 3 primeras facturas gratis</h2>
       <p class="text-sm text-slate-300 max-w-xl mx-auto">
-        Comprueba en 10 segundos cómo genera tu Libro Registro Excel (.xlsx) con las 2 pestañas oficiales antes de decidir si quieres desbloquear el trimestre completo desde solo 19 €.
+        Comprueba en 10 segundos cómo genera tu Libro Registro Excel (.xlsx) con las 2 pestañas compatibles con la AEAT antes de decidir si quieres desbloquear el trimestre completo desde solo 19 €.
       </p>
       <a href="{cta_href}" class="inline-block bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black px-8 py-3.5 rounded-xl text-sm shadow-lg shadow-emerald-500/20 transition">
         Ir al Conversor Gratuito en VeriFast.es →
@@ -139,10 +139,9 @@ def _render_seo_template(
   <footer class="border-t border-slate-900 py-8 px-4 text-center text-xs text-slate-500 space-y-3">
     <div class="flex flex-wrap items-center justify-center gap-3 text-slate-400">
       <a href="/" class="hover:text-emerald-400">Inicio</a> ·
-      <a href="/pasar-facturas-pdf-a-excel-aeat" class="hover:text-emerald-400">Pasar Facturas PDF a Excel AEAT</a> ·
+      <a href="/pasar-facturas-pdf-a-excel-aeat" class="hover:text-emerald-400">Pasar Facturas PDF a Excel</a> ·
       <a href="/modelo-303-excel-autonomos" class="hover:text-emerald-400">Modelo 303 Excel Autónomos</a> ·
-      <a href="/generador-qr-verifactu-gratis" class="hover:text-emerald-400">Generador QR VeriFactu</a> ·
-      <a href="/libro-registro-facturas-recibidas-excel" class="hover:text-emerald-400">Libro Registro Facturas Recibidas</a>
+      <a href="/libro-registro-facturas-recibidas-excel" class="hover:text-emerald-400">Libro Registro de Facturas Recibidas</a>
     </div>
     <div class="flex flex-wrap items-center justify-center gap-4 text-slate-400">
       <a href="/aviso-legal" rel="nofollow" class="hover:text-emerald-400 underline">Aviso Legal</a> ·
@@ -160,23 +159,23 @@ def _render_seo_template(
 SEO_PAGES = {
     "pasar-facturas-pdf-a-excel-aeat": _render_seo_template(
         slug="pasar-facturas-pdf-a-excel-aeat",
-        title="Pasar Facturas PDF a Excel Contable AEAT en 10 Segundos | VeriFast.es",
-        meta_desc="Convierte tus facturas y tickets en PDF directamente al Libro Registro Excel (.xlsx) oficial de la AEAT con Base, IVA, IRPF y casillas del Modelo 303 y 130. Prueba gratis 3 facturas sin registro.",
+        title="Pasar Facturas PDF a Libro Registro Excel en 10 Segundos | VeriFast.es",
+        meta_desc="Convierte tus facturas y tickets en PDF directamente a un Libro Registro Excel (.xlsx) con estructura compatible AEAT, Base, IVA, IRPF y casillas del Modelo 303 y 130. Prueba gratis 3 facturas sin registro.",
         badge="Conversor Contable España · Sin Registro",
-        h1="Cómo pasar facturas en PDF a Excel oficial de la AEAT sin picar datos a mano",
+        h1="Cómo pasar facturas en PDF a Libro Registro Excel sin picar datos a mano",
         subtitle="Arrastra tus facturas de luz, fibra, Amazon o proveedores en PDF y descarga en segundos un archivo Excel (.xlsx) limpio con dos pestañas y fórmulas listas para Hacienda o tu gestoría.",
         cta_text="Subir 3 Facturas PDF y Descargar Excel Gratis",
         cta_href="/#herramienta",
         steps=[
             ("1. Sube tus PDFs (o usa la demo)", "Arrastra tus facturas en PDF desde el ordenador o pulsa el botón de 3 facturas de ejemplo desde el móvil sin crear cuenta."),
             ("2. Extracción fiscal inteligente", "Detecta automáticamente Fecha, Nº de Factura, CIF del emisor, Base Imponible, IVA (21%, 10%, 4%) y retención de IRPF."),
-            ("3. Descarga tu Excel .XLSX nativo", "Obtén el Libro Registro Art. 64 RIVA con fórmulas =SUMA() y una segunda pestaña con las casillas exactas de los Modelos 303 y 130."),
+            ("3. Descarga tu Excel .XLSX nativo", "Obtén el Libro Registro (estructura compatible Art. 64 RIVA) con fórmulas =SUMA() y una segunda pestaña con las casillas de los Modelos 303 y 130."),
         ],
         benefits=[
             "Distingue automáticamente el CIF del proveedor frente a tu DNI de cliente.",
             "Ignora tarifas unitarias (como €/kWh en facturas de luz) y extrae el total real.",
-            "Genera huella SHA-256 encadenada conforme al estándar técnico VeriFactu.",
-            "Procesamiento efímero en memoria RAM: tus facturas se borran al instante.",
+            "Genera huella digital SHA-256 para control de integridad de cada registro contable.",
+            "Procesamiento efímero en memoria RAM (sin almacenamiento en disco): tus facturas se borran al instante.",
         ],
         faqs=[
             ("¿Puedo descargar el archivo Excel gratis para comprobar cómo queda?", "Sí. Puedes subir hasta 3 facturas reales (o cargar las 3 facturas de demostración) y descargar gratis el archivo .xlsx completo con las 2 pestañas y fórmulas antes de pagar nada."),
@@ -209,37 +208,12 @@ SEO_PAGES = {
             ("¿También calcula los gastos deducibles del Modelo 130 de IRPF?", "Sí. Suma el total de bases imponibles deducibles para la Casilla [02] del Modelo 130 y estima el ahorro directo del 20% en tu pago fraccionado trimestral."),
         ],
     ),
-    "generador-qr-verifactu-gratis": _render_seo_template(
-        slug="generador-qr-verifactu-gratis",
-        title="Generador de Facturas con Código QR VeriFactu AEAT y Facturae XML | VeriFast.es",
-        meta_desc="Emite facturas legales con huella encadenada SHA-256, código QR oficial de cotejo de la Agencia Tributaria (VeriFactu RD 1007/2023) y descarga en PDF y XML Facturae 3.2.2.",
-        badge="Normativa Antifraude RD 1007/2023 · VERI*FACTU",
-        h1="Generador de Facturas con Código QR VeriFactu AEAT y Huella SHA-256",
-        subtitle="Emite facturas conformes al reglamento VeriFactu con código QR tributario verificable en la sede de la AEAT y exportación a Facturae 3.2.2 sin atarte a cuotas mensuales de ERP.",
-        cta_text="Generar Factura con QR VeriFactu Ahora",
-        cta_href="/#herramienta",
-        steps=[
-            ("1. Rellena los datos del emisor y cliente", "Introduce NIF/CIF, número de serie, concepto, base imponible y porcentajes de IVA e IRPF."),
-            ("2. Cálculo criptográfico SHA-256", "Se genera al instante la huella encadenada oficial y la URL tributaria de validación QR de la AEAT."),
-            ("3. Imprime en PDF o exporta XML Facturae", "Obtén tu factura lista para enviar en PDF con el sello QR VERI*FACTU o descarga el fichero estructurado XML Facturae 3.2.2."),
-        ],
-        benefits=[
-            "URL del código QR construida según la especificación técnica TIKE-CONT de la Agencia Tributaria.",
-            "Cálculo automático de retenciones de IRPF (15% profesional, 7% nuevos autónomos o 0%).",
-            "Generación instantánea en navegador sin instalaciones complejas ni certificados pesados.",
-            "Sin permanencia: úsalo gratis en vista previa o desbloquea exportaciones XML desde 19 €.",
-        ],
-        faqs=[
-            ("¿Qué incluye el código QR VeriFactu que genera la herramienta?", "Incluye los parámetros exigidos por la AEAT: NIF del emisor, número y serie de la factura, fecha de expedición, importe total y los primeros caracteres de la huella SHA-256 apuntando al validador oficial."),
-            ("¿Puedo imprimir la factura en PDF directamente?", "Sí. Desde la pestaña 'Generador Factura QR VeriFactu + XML' puedes generar e imprimir directamente la factura maquetada en PDF con su código QR tributario."),
-        ],
-    ),
     "libro-registro-facturas-recibidas-excel": _render_seo_template(
         slug="libro-registro-facturas-recibidas-excel",
-        title="Libro Registro de Facturas Recibidas AEAT en Excel (.XLSX Oficial) | VeriFast.es",
-        meta_desc="Genera automáticamente el Libro Registro de Facturas Recibidas y Gastos en formato Excel (.xlsx) según el Art. 64 RIVA de la AEAT directamente desde tus PDFs.",
-        badge="Formato Oficial Art. 64 RIVA · Autónomos y Gestorías",
-        h1="Libro Registro de Facturas Recibidas AEAT en Excel: de PDF a .XLSX en 1 clic",
+        title="Libro Registro de Facturas Recibidas en Excel (.XLSX Compatible AEAT) | VeriFast.es",
+        meta_desc="Genera automáticamente el Libro Registro de Facturas Recibidas y Gastos en formato Excel (.xlsx) con estructura compatible AEAT (Art. 64 RIVA) directamente desde tus PDFs.",
+        badge="Estructura Compatible Art. 64 RIVA · Autónomos y Gestorías",
+        h1="Libro Registro de Facturas Recibidas en Excel: de PDF a .XLSX en 1 clic",
         subtitle="Automatiza la creación del Libro Registro obligatorio de IVA e IRPF para autónomos, pymes y despachos profesionales sin plantillas rotas ni errores de formato.",
         cta_text="Crear mi Libro Registro Excel Gratis (3 Facturas)",
         cta_href="/#herramienta",
