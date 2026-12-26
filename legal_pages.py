@@ -47,6 +47,8 @@ def _render_legal_layout(slug: str, badge: str, title: str, updated_date: str, b
 
   <footer class="border-t border-slate-900 py-8 px-4 text-center text-xs text-slate-500 space-y-3 mt-12">
     <div class="flex flex-wrap items-center justify-center gap-4 text-slate-400">
+      <a href="/blog" class="hover:text-emerald-400 transition">Blog</a>
+      <span>·</span>
       <a href="/aviso-legal" class="hover:text-emerald-400 transition">Aviso Legal</a>
       <span>·</span>
       <a href="/privacidad" class="hover:text-emerald-400 transition">Política de Privacidad</a>

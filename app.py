@@ -34,6 +34,16 @@ except ImportError:
     except ImportError:
         LEGAL_PAGES = {}
 
+try:
+    from verifast_saas.blog_pages import BLOG_PAGES, BLOG_ARTICLE_SLUGS, BLOG_LASTMOD
+except ImportError:
+    try:
+        from blog_pages import BLOG_PAGES, BLOG_ARTICLE_SLUGS, BLOG_LASTMOD
+    except ImportError:
+        BLOG_PAGES = {}
+        BLOG_ARTICLE_SLUGS = []
+        BLOG_LASTMOD = "2026-12-26"
+
 # Cargar exclusivamente variables de entorno locales de verifast_saas
 load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 
@@ -68,6 +78,7 @@ FUNNEL_STATS = {
     "started_at": datetime.datetime.now().isoformat(),
     "page_views": 0,
     "seo_page_views": 0,
+    "blog_page_views": 0,
     "demo_loads": 0,
     "pdfs_extracted": 0,
     "free_sample_excel_exports": 0,
@@ -606,6 +617,12 @@ class VeriFastHandler(BaseHTTPRequestHandler):
             html_str = SEO_PAGES[slug]
             self._send_html(html_str.encode("utf-8"), 200, set_sid=cookie_to_set)
 
+        elif clean_path.lstrip("/") in BLOG_PAGES:
+            FUNNEL_STATS["blog_page_views"] += 1
+            slug = clean_path.lstrip("/")
+            html_str = BLOG_PAGES[slug]
+            self._send_html(html_str.encode("utf-8"), 200, set_sid=cookie_to_set)
+
         elif clean_path.lstrip("/") in LEGAL_PAGES:
             slug = clean_path.lstrip("/")
             html_str = LEGAL_PAGES[slug]
@@ -641,7 +658,12 @@ class VeriFastHandler(BaseHTTPRequestHandler):
             self.end_headers()
 
         elif clean_path == "/robots.txt":
-            robots = "User-agent: *\nAllow: /\nSitemap: https://verifast.es/sitemap.xml\n".encode("utf-8")
+            robots = (
+                "User-agent: *\n"
+                "Allow: /\n"
+                "Disallow: /api/\n"
+                "Sitemap: https://verifast.es/sitemap.xml\n"
+            ).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.send_header("Content-Length", str(len(robots)))
@@ -651,8 +673,13 @@ class VeriFastHandler(BaseHTTPRequestHandler):
         elif clean_path == "/sitemap.xml":
             today_iso = datetime.date.today().isoformat()
             urls_xml = [
-                f"  <url>\n    <loc>https://verifast.es/</loc>\n    <lastmod>{today_iso}</lastmod>\n    <changefreq>daily</changefreq>\n    <priority>1.0</priority>\n  </url>"
+                f"  <url>\n    <loc>https://verifast.es/</loc>\n    <lastmod>{today_iso}</lastmod>\n    <changefreq>daily</changefreq>\n    <priority>1.0</priority>\n  </url>",
+                f"  <url>\n    <loc>https://verifast.es/blog</loc>\n    <lastmod>{BLOG_LASTMOD}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>0.8</priority>\n  </url>",
             ]
+            for blog_slug in BLOG_ARTICLE_SLUGS:
+                urls_xml.append(
+                    f"  <url>\n    <loc>https://verifast.es/{blog_slug}</loc>\n    <lastmod>{BLOG_LASTMOD}</lastmod>\n    <changefreq>monthly</changefreq>\n    <priority>0.8</priority>\n  </url>"
+                )
             for slug in SEO_PAGES.keys():
                 urls_xml.append(
                     f"  <url>\n    <loc>https://verifast.es/{slug}</loc>\n    <lastmod>{today_iso}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>0.9</priority>\n  </url>"
@@ -672,7 +699,7 @@ class VeriFastHandler(BaseHTTPRequestHandler):
         elif clean_path == "/api/health":
             self._send_json({
                 "status": "ok",
-                "service": "VeriFast Fiscal Engine v5.0 (EU-Frankfurt)",
+                "service": "VeriFast Fiscal Engine v5.1 (EU-Frankfurt)",
                 "region": "eu-central-frankfurt",
             })
 

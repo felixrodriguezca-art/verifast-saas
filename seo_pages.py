@@ -141,7 +141,8 @@ def _render_seo_template(
       <a href="/" class="hover:text-emerald-400">Inicio</a> ·
       <a href="/pasar-facturas-pdf-a-excel-aeat" class="hover:text-emerald-400">Pasar Facturas PDF a Excel</a> ·
       <a href="/modelo-303-excel-autonomos" class="hover:text-emerald-400">Modelo 303 Excel Autónomos</a> ·
-      <a href="/libro-registro-facturas-recibidas-excel" class="hover:text-emerald-400">Libro Registro de Facturas Recibidas</a>
+      <a href="/libro-registro-facturas-recibidas-excel" class="hover:text-emerald-400">Libro Registro de Facturas Recibidas</a> ·
+      <a href="/blog" class="hover:text-emerald-400">Blog</a>
     </div>
     <div class="flex flex-wrap items-center justify-center gap-4 text-slate-400">
       <a href="/aviso-legal" rel="nofollow" class="hover:text-emerald-400 underline">Aviso Legal</a> ·
