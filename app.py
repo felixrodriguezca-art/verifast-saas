@@ -14,9 +14,9 @@ from pypdf import PdfReader
 from dotenv import load_dotenv
 
 try:
-    from verifast_saas.xlsx_builder import build_aeat_xlsx
+    from verifast_saas.xlsx_builder import build_aeat_xlsx, classify_account_pgc
 except ImportError:
-    from xlsx_builder import build_aeat_xlsx
+    from xlsx_builder import build_aeat_xlsx, classify_account_pgc
 
 try:
     from verifast_saas.seo_pages import SEO_PAGES
@@ -47,7 +47,6 @@ except ImportError:
 # Cargar exclusivamente variables de entorno locales de verifast_saas
 load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 PORT = int(os.getenv("PORT", "8765"))
 HOST = os.getenv("HOST", "0.0.0.0" if os.getenv("PORT") else "127.0.0.1")
 PUBLIC_URL = os.getenv("RENDER_EXTERNAL_URL", "https://verifast.es")
@@ -420,7 +419,9 @@ def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") ->
         tipo_iva = 21
 
     tipo_irpf = 0
-    if re.search(r"(?:irpf|retenci[óo]n).*?\b15(?:[.,]00)?\s*%", norm_text, re.IGNORECASE):
+    if re.search(r"(?:irpf|retenci[óo]n).*?\b19(?:[.,]00)?\s*%", norm_text, re.IGNORECASE):
+        tipo_irpf = 19
+    elif re.search(r"(?:irpf|retenci[óo]n).*?\b15(?:[.,]00)?\s*%", norm_text, re.IGNORECASE):
         tipo_irpf = 15
     elif re.search(r"(?:irpf|retenci[óo]n).*?\b7(?:[.,]00)?\s*%", norm_text, re.IGNORECASE):
         tipo_irpf = 7
@@ -432,7 +433,7 @@ def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") ->
     ):
         total_candidates.extend(parse_euro_floats(m.group(1)))
 
-    non_rate_amounts = [v for v in all_amounts if v not in (21.0, 10.0, 4.0, 15.0, 7.0)] or all_amounts
+    non_rate_amounts = [v for v in all_amounts if v not in (21.0, 10.0, 4.0, 19.0, 15.0, 7.0)] or all_amounts
     max_doc_amount = max(non_rate_amounts) if non_rate_amounts else 0.0
 
     matched_triplet = None
@@ -478,23 +479,8 @@ def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") ->
         if abs(diff) <= 0.05 and total > 0 and tipo_iva > 0:
             cuota_iva = round(cuota_iva + diff, 2)
 
-    # Clasificar concepto contable según palabras clave del PDF
-    if any(k in low_text for k in ("fibra", "móvil", "movil", "telef", "vodafone", "movistar", "o2online", "tarifa o2", "orange", "digi", "internet")):
-        concepto = "Suministros telecomunicaciones e Internet (Cta. 628)"
-    elif any(k in low_text for k in ("luz", "electric", "endesa", "iberdrola", "naturgy", "octopus", "fenosa", "kwh", "peaje")):
-        concepto = "Suministros energéticos / Electricidad (Cta. 628)"
-    elif any(k in low_text for k in ("seguro", "póliza", "poliza", "axa", "mapfre", "allianz", "mutua")):
-        concepto = "Primas de seguros (Cta. 625)"
-    elif any(k in low_text for k in ("hosting", "cloud", "aws", "amazon", "google", "software", "licencia", "servidor", "dominio")):
-        concepto = "Servicios informáticos y Software SaaS (Cta. 629)"
-    elif any(k in low_text for k in ("abogado", "asesor", "gestor", "notar", "consultor", "honorarios", "jurídic", "pericial")):
-        concepto = "Servicios de profesionales independientes (Cta. 623)"
-    elif any(k in low_text for k in ("alquiler", "arrendamiento", "local", "oficina", "coworking")):
-        concepto = "Arrendamientos y cánones (Cta. 621)"
-    elif any(k in low_text for k in ("gasolina", "diesel", "repsol", "cepsa", "parking", "transporte", "renfe", "vuelo", "hotel")):
-        concepto = "Desplazamientos, dietas y transporte (Cta. 629)"
-    else:
-        concepto = "Servicios exteriores y gastos de explotación (Cta. 629)"
+    # Clasificar concepto contable orientativo (621-629) usando las reglas unificadas de xlsx_builder
+    concepto = classify_account_pgc(low_text)
 
     return {
         "fecha": fecha,
@@ -699,7 +685,7 @@ class VeriFastHandler(BaseHTTPRequestHandler):
         elif clean_path == "/api/health":
             self._send_json({
                 "status": "ok",
-                "service": "VeriFast Fiscal Engine v5.1 (EU-Frankfurt)",
+                "service": "VeriFast Fiscal Engine v5.2 (EU-Frankfurt)",
                 "region": "eu-central-frankfurt",
             })
 
@@ -760,12 +746,16 @@ class VeriFastHandler(BaseHTTPRequestHandler):
             b64_content = payload.get("file_base64", "")
             raw_text = payload.get("raw_text", "")
             pdf_bytes = b""
+            no_text_detected = False
             if b64_content:
                 try:
                     pdf_bytes = base64.b64decode(b64_content)
                     extracted_text = extract_text_from_pdf_bytes(pdf_bytes)
+                    if len(extracted_text.strip()) < 15:
+                        no_text_detected = True
                 except Exception as e:
                     extracted_text = f"Error decodificando PDF: {e}"
+                    no_text_detected = True
             else:
                 extracted_text = raw_text
 
@@ -781,6 +771,7 @@ class VeriFastHandler(BaseHTTPRequestHandler):
             updated_usage = self._get_usage_counts(ip_key, sid_key)
             self._send_json({
                 "ok": True,
+                "no_text_detected": no_text_detected,
                 "invoice": invoice_data,
                 "remaining_free_pdfs": max(0, MAX_FREE_REAL_PDFS - updated_usage["real_pdfs"])
             }, set_sid=cookie_to_set)

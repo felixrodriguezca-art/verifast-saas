@@ -1,7 +1,68 @@
 import io
+import re
 import zipfile
 import datetime
 from xml.sax.saxutils import escape
+
+
+def classify_account_pgc(text: str) -> str:
+    """
+    Asigna una cuenta contable ORIENTATIVA del subgrupo 62 (621-629) según palabras clave.
+    Siempre requiere revisión humana en el Excel antes de contabilizar.
+    """
+    low = (text or "").lower()
+
+    # 626 - Servicios bancarios y similares (prioritario frente a "mantenimiento" de cuenta)
+    if re.search(r"\b(?:banco|bancaria|bancario|bancarios|comisi[óo]n\s+bancaria|comisiones\s+bancarias|comisi[óo]n\s+de\s+mantenimiento|comisi[óo]n\s+transferencia)\b", low):
+        return "Servicios bancarios y similares (Cta. 626 · orientativa)"
+
+    # 621 - Arrendamientos y cánones
+    if re.search(r"\b(?:arrendamiento|arrendamientos|alquiler|alquileres|renta\s+local|coworking)\b", low):
+        return "Arrendamientos y cánones (Cta. 621 · orientativa)"
+
+    # 622 - Reparaciones y conservación
+    if re.search(r"\b(?:reparaci[óo]n|reparaciones|mantenimiento|taller|conservaci[óo]n|aver[íi]a)\b", low):
+        return "Reparaciones y conservación (Cta. 622 · orientativa)"
+
+    # 623 - Servicios de profesionales independientes
+    if re.search(r"\b(?:asesor[íi]a|asesor|gestor[íi]a|gestor|abogado|abogados|notario|notar[íi]a|consultor[íi]a|consultor|honorarios|profesionales|jur[íi]dic[oa]?|pericial)\b", low):
+        return "Servicios profesionales independientes (Cta. 623 · orientativa)"
+
+    # 624 - Transportes
+    if re.search(r"\b(?:transporte|transportes|mensajer[íi]a|env[íi]o|env[íi]os|paqueter[íi]a|portes|seur|mrw|correos\s*express|dhl|nacex|gls)\b", low):
+        return "Transportes y mensajería (Cta. 624 · orientativa)"
+
+    # 625 - Primas de seguros
+    if re.search(r"\b(?:seguro|seguros|p[óo]liza|p[óo]lizas|prima\s+de\s+seguro|prima\s+neta|prima\s+total|prima|axa|mapfre|allianz|mutua)\b", low):
+        return "Primas de seguros (Cta. 625 · orientativa)"
+
+    # 627 - Publicidad, propaganda y relaciones públicas
+    if re.search(r"\b(?:publicidad|marketing|google\s+ads|meta\s+ads|meta\s+platforms|meta|ads|propaganda|campa[ñn]a\s+publicitaria|anuncios)\b", low):
+        return "Publicidad, propaganda y RRPP (Cta. 627 · orientativa)"
+
+    # 628 - Suministros (luz, electricidad, agua, gas)
+    if re.search(r"\b(?:luz|electricidad|el[ée]ctrica|energ[íi]a\s+el[ée]ctrica|agua|gas\s+natural|gas|endesa|iberdrola|naturgy|octopus|fenosa|kwh)\b", low):
+        return "Suministros: luz, agua, gas (Cta. 628 · orientativa)"
+
+    # 629 - Otros servicios (hosting, software, telecomunicaciones, viajes, resto)
+    if re.search(r"\b(?:hosting|cloud|aws|amazon|software|saas|licencia|servidor|dominio|fibra|m[óo]vil|telef|vodafone|movistar|o2online|tarifa\s+o2|orange|digi|internet)\b", low):
+        return "Otros servicios: software, hosting y telecom (Cta. 629 · orientativa)"
+
+    return "Otros servicios (Cta. 629 · orientativa)"
+
+
+def _resolve_invoice_concept(inv: dict) -> str:
+    """Devuelve el concepto con cuenta 621-629 orientativa garantizada."""
+    raw_concepto = str(inv.get("concepto", "") or "").strip()
+    if re.search(r"\(Cta\.\s*62[1-9]", raw_concepto):
+        return raw_concepto
+    source = f"{raw_concepto} {inv.get('proveedor', '')}".strip()
+    cta = classify_account_pgc(source)
+    if raw_concepto:
+        m = re.search(r"\(Cta\.\s*62[1-9][^)]*\)", cta)
+        tag = m.group(0) if m else "(Cta. 629 · orientativa)"
+        return f"{raw_concepto} {tag}"
+    return cta
 
 
 def _col_letter(col_idx: int) -> str:
@@ -114,7 +175,7 @@ def build_aeat_xlsx(invoices: list, is_free_sample: bool = False) -> bytes:
     today_es = datetime.date.today().strftime("%d/%m/%Y")
     sheet1_rows.append(
         '<row r="2" ht="20" customHeight="1">'
-        + cell_str(2, 1, f"Generado por VeriFast.es el {today_es} · Liquidación Modelo 303 (IVA) y Modelo 130 (IRPF) · Control de integridad SHA-256", style=2)
+        + cell_str(2, 1, f"Generado por VeriFast.es el {today_es} · Libro Registro (estructura compatible AEAT) · Cuentas 621-629 orientativas (revisar) · Control de integridad SHA-256", style=2)
         + "</row>"
     )
     # Fila 3: Vacía separadora
@@ -128,7 +189,7 @@ def build_aeat_xlsx(invoices: list, is_free_sample: bool = False) -> bytes:
         "Nº Factura",
         "NIF / CIF Emisor",
         "Nombre o Razón Social Emisor",
-        "Concepto / Cuenta Contable",
+        "Concepto / Cuenta Contable (Orientativa — Revisar)",
         "Base Imponible (€)",
         "% IVA",
         "Cuota IVA Deducible (€)",
@@ -161,7 +222,7 @@ def build_aeat_xlsx(invoices: list, is_free_sample: bool = False) -> bytes:
         row_xml += cell_str(r, 4, inv.get("num_factura", ""), style=5)
         row_xml += cell_str(r, 5, inv.get("nif", ""), style=5)
         row_xml += cell_str(r, 6, inv.get("proveedor", ""), style=4)
-        row_xml += cell_str(r, 7, inv.get("concepto", "Gastos de explotación (629)"), style=4)
+        row_xml += cell_str(r, 7, _resolve_invoice_concept(inv), style=4)
         row_xml += cell_num(r, 8, b_inv, style=6)
         row_xml += cell_int(r, 9, t_iva_inv, style=7)
         row_xml += cell_formula(r, 10, f"ROUND(H{r}*I{r}/100,2)", c_iva_inv, style=6)
@@ -239,17 +300,17 @@ def build_aeat_xlsx(invoices: list, is_free_sample: bool = False) -> bytes:
   </mergeCells>
 </worksheet>"""
 
-    # --- CONSTRUIR HOJA 2: RESUMEN LIQUIDACIÓN MODELO 303 Y MODELO 130 ---
+    # --- CONSTRUIR HOJA 2: RESUMEN ORIENTATIVO MODELO 303, 130 Y RETENCIONES IRPF ---
     s2 = []
     s2.append(
         '<row r="1" ht="28" customHeight="1">'
-        + cell_str(1, 1, "RESUMEN EJECUTIVO DE AUTOLIQUIDACIÓN AEAT (MODELOS 303 Y 130)", style=1)
+        + cell_str(1, 1, "RESUMEN ORIENTATIVO DEL TRIMESTRE (MODELOS 303, 130 Y RETENCIONES IRPF)", style=1)
         + "".join(cell_str(1, c, "", style=1) for c in range(2, 6))
         + "</row>"
     )
     s2.append(
         '<row r="2" ht="20" customHeight="1">'
-        + cell_str(2, 1, "Casillas listas para copiar en la Sede Electrónica de la Agencia Tributaria o enviar a gestoría", style=2)
+        + cell_str(2, 1, "Referencia orientativa para revisar antes de trasladar a la Sede Electrónica de la AEAT o enviar a gestoría", style=2)
         + "</row>"
     )
     s2.append('<row r="3" ht="10" customHeight="1"/>')
@@ -259,7 +320,7 @@ def build_aeat_xlsx(invoices: list, is_free_sample: bool = False) -> bytes:
         + cell_str(4, 2, "Casilla / Concepto Tributario", style=3)
         + cell_str(4, 3, "Tramo / Tipo", style=3)
         + cell_str(4, 4, "Base Imponible (€)", style=3)
-        + cell_str(4, 5, "Cuota Fiscal Deducible (€)", style=3)
+        + cell_str(4, 5, "Cuota / Importe (€)", style=3)
         + "</row>"
     )
 
@@ -284,49 +345,75 @@ def build_aeat_xlsx(invoices: list, is_free_sample: bool = False) -> bytes:
             + "</row>"
         )
 
-    # Casilla 28 y 29 Total Modelo 303 (referencia directa a totales de Pestaña 1)
+    # Casilla 28 y 29 Total Modelo 303 (referencia orientativa operaciones interiores corrientes)
     s2.append(
         '<row r="9" ht="24" customHeight="1">'
         + cell_str(9, 1, "MODELO 303 TOTAL", style=8)
-        + cell_str(9, 2, "Casilla [28] Base Deducible y Casilla [29] Cuota IVA Deducible", style=8)
+        + cell_str(9, 2, "Ref. orientativa Casillas [28] y [29] (op. interiores corrientes; bienes de inversión/intracomunitarias aparte)", style=8)
         + cell_str(9, 3, "TOTAL IVA", style=8)
         + cell_formula(9, 4, f"{s1_ref}!H{tot_row}", total_base, style=9)
         + cell_formula(9, 5, f"{s1_ref}!J{tot_row}", total_iva, style=9)
         + "</row>"
     )
-    # Modelo 130 IRPF (referencia directa a Base Total Pestaña 1 y cálculo dinámico 20%)
-    ahorro_irpf = round(total_base * 0.20, 2)
+    # Modelo 130 IRPF: solo suma de base de gastos del trimestre (SIN aplicar 20% aislado)
     s2.append(
         '<row r="10" ht="24" customHeight="1">'
         + cell_str(10, 1, "MODELO 130 (IRPF)", style=8)
-        + cell_str(10, 2, "Casilla [02] Gastos Fiscalmente Deducibles (Ahorro 20% IRPF)", style=8)
-        + cell_str(10, 3, "Tramo 20% IRPF", style=8)
+        + cell_str(10, 2, "Base de gastos del trimestre (para trasladar al Modelo 130)", style=8)
+        + cell_str(10, 3, "Gastos trimestre", style=8)
         + cell_formula(10, 4, f"{s1_ref}!H{tot_row}", total_base, style=9)
-        + cell_formula(10, 5, "ROUND(D10*0.2,2)", ahorro_irpf, style=9)
+        + cell_str(10, 5, "Ver nota 130", style=8)
         + "</row>"
     )
-    # Modelo 111 IRPF (exclusivo para retenciones practicadas a profesionales)
-    f_base_111 = f'SUMIF({s1_ref}!$K${start_data_row}:$K${end_data_row},">0",{s1_ref}!$H${start_data_row}:$H${end_data_row})'
+    # Nota obligatoria Modelo 130 acumulado
     s2.append(
-        '<row r="11" ht="24" customHeight="1">'
-        + cell_str(11, 1, "MODELO 111 (IRPF)", style=8)
-        + cell_str(11, 2, "Retenciones de IRPF practicadas en facturas profesionales", style=8)
-        + cell_str(11, 3, "Retenciones", style=8)
-        + cell_formula(11, 4, f_base_111, total_base_irpf, style=9)
-        + cell_formula(11, 5, f"{s1_ref}!L{tot_row}", total_irpf, style=9)
+        '<row r="11" ht="30" customHeight="1">'
+        + cell_str(11, 1, "NOTA MODELO 130: El Modelo 130 es acumulado desde el 1 de enero: hay que combinar ingresos y gastos de todos los trimestres acumulados, pagos previos y retenciones.", style=11)
+        + "".join(cell_str(11, c, "", style=11) for c in range(2, 6))
+        + "</row>"
+    )
+    # Retenciones IRPF (Modelo 111 profesionales o Modelo 115 alquileres)
+    f_base_irpf = f'SUMIF({s1_ref}!$K${start_data_row}:$K${end_data_row},">0",{s1_ref}!$H${start_data_row}:$H${end_data_row})'
+    s2.append(
+        '<row r="12" ht="24" customHeight="1">'
+        + cell_str(12, 1, "RETENCIONES IRPF", style=8)
+        + cell_str(12, 2, "Retenciones de IRPF practicadas (revisar Modelo 111 o Modelo 115)", style=8)
+        + cell_str(12, 3, "Mod. 111 / 115", style=8)
+        + cell_formula(12, 4, f_base_irpf, total_base_irpf, style=9)
+        + cell_formula(12, 5, f"{s1_ref}!L{tot_row}", total_irpf, style=9)
+        + "</row>"
+    )
+    # Nota obligatoria retenciones 111 vs 115
+    s2.append(
+        '<row r="13" ht="28" customHeight="1">'
+        + cell_str(13, 1, "NOTA RETENCIONES IRPF: Revisa si cada retención corresponde al Modelo 111 (profesionales) o al Modelo 115 (alquileres de inmuebles).", style=11)
+        + "".join(cell_str(13, c, "", style=11) for c in range(2, 6))
+        + "</row>"
+    )
+    # Nota cuentas orientativas
+    s2.append(
+        '<row r="14" ht="24" customHeight="1">'
+        + cell_str(14, 1, "NOTA CUENTAS CONTABLES: La cuenta asignada en la Hoja 1 (621–629) es orientativa y requiere revisión antes de contabilizar.", style=2)
+        + "".join(cell_str(14, c, "", style=2) for c in range(2, 6))
         + "</row>"
     )
 
-    s2_merges = ['<mergeCell ref="A1:E1"/>', '<mergeCell ref="A2:E2"/>']
+    s2_merges = [
+        '<mergeCell ref="A1:E1"/>',
+        '<mergeCell ref="A2:E2"/>',
+        '<mergeCell ref="A11:E11"/>',
+        '<mergeCell ref="A13:E13"/>',
+        '<mergeCell ref="A14:E14"/>',
+    ]
     if is_free_sample:
         notice_s2 = "VERSIÓN GRATUITA (MÁX. 3 FACTURAS) · Desbloquea el trimestre completo en https://verifast.es"
         s2.append(
-            '<row r="13" ht="24" customHeight="1">'
-            + cell_str(13, 1, notice_s2, style=1)
-            + "".join(cell_str(13, c, "", style=1) for c in range(2, 6))
+            '<row r="16" ht="24" customHeight="1">'
+            + cell_str(16, 1, notice_s2, style=1)
+            + "".join(cell_str(16, c, "", style=1) for c in range(2, 6))
             + "</row>"
         )
-        s2_merges.append('<mergeCell ref="A13:E13"/>')
+        s2_merges.append('<mergeCell ref="A16:E16"/>')
 
     sheet2_xml = f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
@@ -385,7 +472,7 @@ def build_aeat_xlsx(invoices: list, is_free_sample: bool = False) -> bytes:
   <cellStyleXfs count="1">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>
   </cellStyleXfs>
-  <cellXfs count="11">
+  <cellXfs count="12">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
     <xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1">
       <alignment vertical="center" indent="1"/>
@@ -416,6 +503,9 @@ def build_aeat_xlsx(invoices: list, is_free_sample: bool = False) -> bytes:
     </xf>
     <xf numFmtId="0" fontId="5" fillId="6" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1">
       <alignment horizontal="center" vertical="center"/>
+    </xf>
+    <xf numFmtId="0" fontId="5" fillId="6" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1">
+      <alignment horizontal="left" vertical="center" wrapText="1" indent="1"/>
     </xf>
   </cellXfs>
 </styleSheet>"""
