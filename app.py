@@ -731,13 +731,14 @@ def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") ->
         m = months_es.get(m_name.lower(), "01")
         fecha = f"{y}-{m}-{int(d):02d}"
 
-    # 5. Extraer Nº Factura real (soporta FACTURA Nº 2026/5512, N.º, Nº: 2026-5512, FRA. Nº, etc.)
+    # 5. Extraer Nº Factura real (soporta Nº, N.º, N°, N., NUM., NÚM., Nº., con/sin espacio o dos puntos)
     num_factura = ""
+    num_marker = r"(?:n\.?\s*[º°]\.?|n[úu]m(?:ero)?\.?|no\.|n\.(?!\s*i\.?\s*f\b)|#)"
     inv_num_patterns = [
-        r"\b(?:factura|fra\.?)\s*(?:n\.?\s*[º°]|n[úu]m(?:ero)?\.?|no\.?|#)\s*[:#.-]?\s*([A-Z0-9][A-Z0-9/_-]{2,26})",
-        r"(?:n[úu]mero\s+de\s+factura|n\.?\s*[º°]\s*(?:de\s*)?factura|n\.?\s*[º°]\s*(?:de\s*)?venta|invoice\s*(?:no\.?|number|#))\s*[:#.-]?\s*([A-Z0-9][A-Z0-9/_-]{2,26})",
+        rf"\b(?:factura|fra\.?)\s*{num_marker}\s*[:#.-]?\s*([A-Z0-9][A-Z0-9/_-]{{2,26}})",
+        rf"(?:n[úu]mero\s+de\s+factura|{num_marker}\s*(?:de\s*)?factura|{num_marker}\s*(?:de\s*)?venta|invoice\s*(?:no\.?|number|#))\s*[:#.-]?\s*([A-Z0-9][A-Z0-9/_-]{{2,26}})",
         r"\b(?:factura|fra\.?|serie)\s*[:#.-]?\s+([A-Z0-9][A-Z0-9/_-]{3,26})",
-        r"\brecibo\s*(?:n\.?\s*[º°]|n[úu]m\.?)?\s*[:#.-]?\s*([A-Z0-9][A-Z0-9/_-]{3,24})",
+        rf"\brecibo\s*{num_marker}?\s*[:#.-]?\s*([A-Z0-9][A-Z0-9/_-]{{3,24}})",
     ]
     blacklist_tokens = set(all_nifs) | {nif_proveedor, "2020", "2021", "2022", "2023", "2024", "2025", "2026", "2027"}
     for pat in inv_num_patterns:
@@ -1162,7 +1163,7 @@ class VeriFastHandler(BaseHTTPRequestHandler):
         elif clean_path == "/api/health":
             self._send_json({
                 "status": "ok",
-                "service": "VeriFast Fiscal Engine v5.3 (EU-Frankfurt)",
+                "service": "VeriFast Fiscal Engine v5.3.1 (EU-Frankfurt)",
                 "region": "eu-central-frankfurt",
             })
 
