@@ -50,7 +50,7 @@
       <div class="w-10 h-10 rounded-xl bg-emerald-500 flex items-center justify-center text-slate-950 font-black text-xl shadow-lg shadow-emerald-500/20">V</div>
       <div>
         <span class="font-extrabold text-xl tracking-tight text-white">VeriFast<span class="text-emerald-400">.es</span></span>
-        <span class="hidden sm:inline-block ml-2 text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">100% Local · Servidor UE</span>
+        <span class="hidden sm:inline-block ml-2 text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">Servidor en la UE (Frankfurt)</span>
       </div>
     </a>
     <div class="flex items-center gap-4 text-sm">
@@ -97,11 +97,15 @@
       Te descargas un Excel de muestra con esas 3 facturas. Sin tarjeta y sin crear cuenta.
     </p>
 
-    <!-- Contador de uso gratuito -->
-    <div class="mt-5 inline-flex items-center gap-3 bg-slate-900/90 border border-slate-800 px-4 py-2 rounded-xl text-sm">
+    <!-- Contador de uso gratuito / estado de sesión -->
+    <div class="mt-5 inline-flex flex-wrap items-center justify-center gap-3 bg-slate-900/90 border border-slate-800 px-4 py-2 rounded-xl text-sm">
       <span id="freeCreditsBadge" class="px-2.5 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 font-bold border border-emerald-500/30">Te quedan 3 facturas de prueba</span>
-      <span id="proStatusBadge" class="hidden px-2.5 py-0.5 rounded-md bg-amber-500/20 text-amber-300 font-bold border border-amber-500/30">★ LICENCIA PRO ACTIVA</span>
+      <span id="proStatusBadge" class="hidden px-2.5 py-0.5 rounded-md bg-amber-500/20 text-amber-300 font-bold border border-amber-500/30">★ LICENCIA ACTIVA</span>
+      <button id="logoutSessionBtn" onclick="logoutSession()" class="hidden text-xs text-slate-400 hover:text-white underline transition">Cerrar sesión</button>
     </div>
+
+    <!-- Aviso de confirmación/error de verificación Stripe o clave manual -->
+    <div id="sessionAlertBanner" class="hidden max-w-2xl mx-auto mt-4 rounded-xl px-4 py-3 text-xs sm:text-sm text-left leading-relaxed"></div>
   </section>
 
   <!-- APP PRINCIPAL INTERACTIVA (Interfaz única directa PDF a Excel) -->
@@ -464,13 +468,14 @@
         </p>
 
         <div class="pt-3 border-t border-slate-800">
-          <label class="block text-xs text-slate-400 mb-1">¿Ya tienes tu código de licencia tras el pago?</label>
+          <label class="block text-xs text-slate-400 mb-1">¿Tienes una clave de acceso manual o de piloto?</label>
           <div class="flex gap-2">
-            <input id="licenseInput" placeholder="Introduce tu clave (XXXX-XXXX-XXXX)" class="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white" />
-            <button onclick="activateLicenseKey()" class="bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold px-3 py-2 rounded-lg border border-slate-700">
+            <input id="licenseInput" placeholder="Introduce tu clave manual" class="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white" />
+            <button id="unlockBtn" onclick="activateLicenseKey()" class="bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold px-3 py-2 rounded-lg border border-slate-700">
               Activar
             </button>
           </div>
+          <p id="unlockFeedback" class="hidden mt-2 text-xs"></p>
         </div>
       </div>
     </div>
@@ -509,9 +514,11 @@
     let extractedInvoices = [];
     let freeCredits = 3;
     let currentBatchIsDemo = false;
-    let isProUnlocked = localStorage.getItem('verifast_pro_unlocked') === 'true';
-    let activeLicenseKey = localStorage.getItem('verifast_license_key') || (isProUnlocked ? 'VF-PRO-2026' : '');
-    let activePlanLabel = localStorage.getItem('verifast_plan_label') || '★ LICENCIA PRO ACTIVA';
+    let isProUnlocked = false;
+    let activePlanLabel = '';
+    let activeExpiresAt = '';
+    let activeMaxInvoices = null;
+    let activeRemainingInvoices = null;
 
     // Rutas de redirección a Stripe con telemetría de clics en /api/stats
     const STRIPE_LINKS = {
@@ -520,87 +527,113 @@
       gestoria: "/api/go-stripe?plan=gestoria"
     };
 
-    function getPlanLabelFromToken(token) {
-      if (token.includes('GESTORIA')) return '★ LICENCIA GESTORÍA MULTI-NIF ACTIVA';
-      if (token.includes('TRIM')) return '★ PASE TRIMESTRAL EXPRESS ACTIVO';
-      return '★ LICENCIA AUTÓNOMO PRO ACTIVA';
-    }
-
-    const VALID_TOKEN_HASHES = new Set([
-      "VF-PRO-2026",
-      "VF-TRIM-2026",
-      "VF-GESTORIA-2026",
-      "VF-8842-9910-AEAT"
-    ]);
-
-    async function syncServerQuota() {
-      if (isProUnlocked) {
-        updateCreditsUI();
-        return;
-      }
+    function formatIsoDateEs(isoStr) {
+      if (!isoStr) return '';
       try {
-        const res = await fetch('/api/quota');
-        const data = await res.json();
-        if (data.ok && typeof data.remaining_free_pdfs === 'number') {
-          freeCredits = data.remaining_free_pdfs;
-          updateCreditsUI();
-        }
-      } catch (e) {}
+        const d = new Date(isoStr);
+        if (isNaN(d.getTime())) return isoStr.slice(0, 10);
+        return d.toLocaleDateString('es-ES', { day: '2-digit', month: '2-digit', year: 'numeric' });
+      } catch (e) {
+        return String(isoStr).slice(0, 10);
+      }
     }
 
-    // Auto-desbloqueo automático al volver de Stripe (?unlocked=...)
-    (function checkAutoUnlockFromStripe() {
-      const params = new URLSearchParams(window.location.search);
-      const token = (params.get('unlocked') || '').trim().toUpperCase();
-      if (VALID_TOKEN_HASHES.has(token)) {
-        if (window.location.hostname.endsWith('.onrender.com')) {
-          window.location.replace('https://verifast.es/?unlocked=' + encodeURIComponent(token));
-          return;
-        }
-        isProUnlocked = true;
-        activeLicenseKey = token;
-        activePlanLabel = getPlanLabelFromToken(token);
-        localStorage.setItem('verifast_pro_unlocked', 'true');
-        localStorage.setItem('verifast_license_key', token);
-        localStorage.setItem('verifast_plan_label', activePlanLabel);
-        window.history.replaceState({}, document.title, window.location.pathname);
-        window.addEventListener('DOMContentLoaded', () => {
-          updateCreditsUI();
-          const status = document.getElementById('uploadStatus');
-          if (status) {
-            status.classList.remove('hidden');
-            status.textContent = `🎉 ¡Pago confirmado y licencia activada! (Tu clave de respaldo para otros equipos es: ${token}). Ya puedes descargar tu Libro Registro Excel sin límites.`;
-          }
-        });
+    function showSessionBanner(kind, htmlContent) {
+      const el = document.getElementById('sessionAlertBanner');
+      if (!el) return;
+      el.classList.remove('hidden', 'bg-emerald-500/10', 'border-emerald-500/40', 'text-emerald-200', 'bg-rose-500/10', 'border-rose-500/40', 'text-rose-200');
+      el.classList.add('border');
+      if (kind === 'ok') {
+        el.classList.add('bg-emerald-500/10', 'border-emerald-500/40', 'text-emerald-200');
       } else {
-        window.addEventListener('DOMContentLoaded', () => {
-          updateCreditsUI();
-          syncServerQuota();
-        });
+        el.classList.add('bg-rose-500/10', 'border-rose-500/40', 'text-rose-200');
+      }
+      el.innerHTML = htmlContent;
+    }
+
+    function applySessionData(data) {
+      if (!data || !data.ok) return;
+      if (typeof data.remaining_free_pdfs === 'number') {
+        freeCredits = data.remaining_free_pdfs;
+      }
+      if (data.authenticated) {
+        isProUnlocked = true;
+        activePlanLabel = data.plan_label || 'Licencia activa';
+        activeExpiresAt = data.expires_at || '';
+        activeMaxInvoices = data.max_invoices ?? null;
+        activeRemainingInvoices = data.remaining_invoices ?? null;
+      } else {
+        isProUnlocked = false;
+        activePlanLabel = '';
+        activeExpiresAt = '';
+        activeMaxInvoices = null;
+        activeRemainingInvoices = null;
+      }
+      updateCreditsUI();
+    }
+
+    async function syncServerSession() {
+      try {
+        const res = await fetch('/api/session', { credentials: 'same-origin' });
+        const data = await res.json();
+        applySessionData(data);
+        return data;
+      } catch (e) {
+        updateCreditsUI();
+        return null;
+      }
+    }
+
+    window.addEventListener('DOMContentLoaded', async () => {
+      const params = new URLSearchParams(window.location.search);
+      const stripeStatus = params.get('stripe_status');
+      const stripeReason = params.get('reason') || '';
+      if (stripeStatus) {
+        window.history.replaceState({}, document.title, window.location.pathname);
       }
 
-      // Sincronización en vivo entre pestañas
-      window.addEventListener('storage', (e) => {
-        if (e.key === 'verifast_pro_unlocked' && e.newValue === 'true') {
-          isProUnlocked = true;
-          activeLicenseKey = localStorage.getItem('verifast_license_key') || 'VF-PRO-2026';
-          activePlanLabel = localStorage.getItem('verifast_plan_label') || '★ LICENCIA PRO ACTIVA';
-          updateCreditsUI();
-          closePaywallModal();
-        }
-      });
-    })();
+      const sess = await syncServerSession();
+
+      if (stripeStatus === 'ok' && sess && sess.authenticated) {
+        const expText = formatIsoDateEs(sess.expires_at);
+        showSessionBanner(
+          'ok',
+          `<strong>Pago completado.</strong> Tu <strong>${sess.plan_label}</strong> está activa hasta el <strong>${expText}</strong>. Si pierdes el acceso o cambias de equipo o navegador, puedes reabrir tu enlace de retorno de Stripe o escribir a <a href="mailto:info@verifast.es" class="underline text-emerald-300">info@verifast.es</a>.`
+        );
+      } else if (stripeStatus === 'error') {
+        const detail = stripeReason === 'expired'
+          ? 'Esta licencia de Stripe ya ha caducado.'
+          : stripeReason === 'not_paid'
+            ? 'El pago todavía no figura como completado en Stripe.'
+            : stripeReason === 'rate_limited'
+              ? 'Demasiados intentos de verificación en pocos minutos. Espera unos minutos antes de reintentar.'
+              : 'No se ha podido verificar automáticamente tu pago con Stripe.';
+        showSessionBanner(
+          'error',
+          `<strong>No se ha activado la licencia:</strong> ${detail} Si ya has completado el pago, escríbenos a <a href="mailto:info@verifast.es" class="underline text-rose-100 font-semibold">info@verifast.es</a> adjuntando tu justificante de Stripe.`
+        );
+      }
+    });
 
     function updateCreditsUI() {
       const badge = document.getElementById('freeCreditsBadge');
       const proBadge = document.getElementById('proStatusBadge');
+      const logoutBtn = document.getElementById('logoutSessionBtn');
       const exportLabel = document.getElementById('exportExcelBtnLabel');
       if (isProUnlocked) {
         badge.classList.add('hidden');
-        proBadge.textContent = activePlanLabel;
+        const expShort = formatIsoDateEs(activeExpiresAt);
+        const quotaNote = activeMaxInvoices !== null && activeRemainingInvoices !== null
+          ? ` · ${activeRemainingInvoices}/${activeMaxInvoices} facturas`
+          : '';
+        proBadge.textContent = `★ ${activePlanLabel}${quotaNote}${expShort ? ' · Hasta ' + expShort : ''}`;
         proBadge.classList.remove('hidden');
+        if (logoutBtn) logoutBtn.classList.remove('hidden');
         if (exportLabel) exportLabel.textContent = '⬇ Descargar Excel Libro Registro (.XLSX)';
       } else {
+        badge.classList.remove('hidden');
+        proBadge.classList.add('hidden');
+        if (logoutBtn) logoutBtn.classList.add('hidden');
         badge.textContent = freeCredits === 1 ? 'Te queda 1 factura de prueba' : `Te quedan ${freeCredits} facturas de prueba`;
         if (exportLabel) exportLabel.textContent = '⬇ Descargar Excel Libro Registro (.XLSX · Muestra gratis)';
       }
@@ -799,18 +832,22 @@
         const b64 = await fileToBase64(file);
         const res = await fetch('/api/extract-pdf', {
           method: 'POST',
+          credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             filename: file.name,
-            file_base64: b64,
-            license_key: activeLicenseKey
+            file_base64: b64
           })
         });
         const data = await res.json();
         if (data.limit_reached) {
-          freeCredits = 0;
+          if (!isProUnlocked) {
+            freeCredits = 0;
+          } else if (typeof data.remaining_invoices === 'number') {
+            activeRemainingInvoices = data.remaining_invoices;
+          }
           updateCreditsUI();
-          openPaywallModal(data.message || 'Límite gratuito alcanzado — Desbloquea todo el trimestre por 19 €');
+          openPaywallModal(data.message || 'Límite alcanzado — Activa un plan para continuar');
           break;
         }
         if (data.ok) {
@@ -823,6 +860,9 @@
           extractedInvoices.push(data.invoice);
           if (!isProUnlocked && typeof data.remaining_free_pdfs === 'number') {
             freeCredits = data.remaining_free_pdfs;
+          }
+          if (isProUnlocked && typeof data.remaining_invoices === 'number') {
+            activeRemainingInvoices = data.remaining_invoices;
           }
           updateCreditsUI();
           renderInvoiceTable();
@@ -860,16 +900,22 @@
 
       const res = await fetch('/api/export-aeat', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           invoices: extractedInvoices,
-          is_demo_batch: currentBatchIsDemo,
-          license_key: activeLicenseKey
+          is_demo_batch: currentBatchIsDemo
         })
       });
       const data = await res.json();
       if (data.limit_reached) {
         openPaywallModal(data.message || 'Desbloquear Libro Registro Excel sin límites — 19 €');
+        return;
+      }
+      if (!data.ok && data.message) {
+        const status = document.getElementById('uploadStatus');
+        status.classList.remove('hidden');
+        status.textContent = data.message;
         return;
       }
       if (data.ok && data.xlsx_base64) {
@@ -926,21 +972,52 @@
       modal.classList.remove('flex');
     }
 
-    function activateLicenseKey() {
-      const val = (document.getElementById('licenseInput').value || '').trim().toUpperCase();
-      if (VALID_TOKEN_HASHES.has(val)) {
-        isProUnlocked = true;
-        activeLicenseKey = val;
-        activePlanLabel = getPlanLabelFromToken(val);
-        localStorage.setItem('verifast_pro_unlocked', 'true');
-        localStorage.setItem('verifast_license_key', val);
-        localStorage.setItem('verifast_plan_label', activePlanLabel);
-        updateCreditsUI();
-        closePaywallModal();
-        alert('¡Licencia VeriFast Pro activada! Ya puedes exportar el Libro Registro Excel (estructura compatible AEAT) sin límites.');
-      } else {
-        alert('Código no válido. Completa el pago en Stripe para activar tu licencia automáticamente.');
+    async function activateLicenseKey() {
+      const input = document.getElementById('licenseInput');
+      const feedback = document.getElementById('unlockFeedback');
+      const val = (input.value || '').trim();
+      if (!val) return;
+
+      feedback.classList.remove('hidden', 'text-emerald-400', 'text-rose-400');
+      feedback.classList.add('text-slate-300');
+      feedback.textContent = 'Verificando clave en el servidor...';
+
+      try {
+        const res = await fetch('/api/unlock', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ license_key: val })
+        });
+        const data = await res.json();
+        if (res.ok && data.ok) {
+          applySessionData(data);
+          input.value = '';
+          feedback.classList.add('hidden');
+          closePaywallModal();
+          const expText = formatIsoDateEs(data.expires_at);
+          showSessionBanner(
+            'ok',
+            `<strong>Licencia activada.</strong> Tu <strong>${data.plan_label}</strong> está activa hasta el <strong>${expText}</strong>.`
+          );
+        } else {
+          feedback.classList.remove('text-slate-300');
+          feedback.classList.add('text-rose-400');
+          feedback.textContent = data.message || 'Clave no válida. Escribe a info@verifast.es si necesitas ayuda.';
+        }
+      } catch (e) {
+        feedback.classList.remove('text-slate-300');
+        feedback.classList.add('text-rose-400');
+        feedback.textContent = 'Error de conexión al verificar la clave. Inténtalo de nuevo.';
       }
+    }
+
+    async function logoutSession() {
+      try {
+        await fetch('/api/logout', { method: 'POST', credentials: 'same-origin' });
+      } catch (e) {}
+      await syncServerSession();
+      showSessionBanner('ok', 'Sesión cerrada correctamente en este navegador.');
     }
   </script>
 </body>

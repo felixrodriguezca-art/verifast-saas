@@ -163,7 +163,7 @@ def _render_guide_pdf_to_excel() -> str:
     faqs = [
         (
             "¿Cuánto se tarda en pasar 100 facturas?",
-            "Con la herramienta, la subida y la extracción van en segundos. Lo que lleva tiempo es la revisión, y esa no te la quita nadie: es la parte que evita un requerimiento.",
+            "Con la herramienta, la subida y la extracción van en segundos. Lo que lleva tiempo es la revisión, y esa no te la quita nadie: es la parte que evita errores antes de presentar.",
         ),
         (
             "¿Sirve para las facturas que emito yo?",
@@ -425,7 +425,7 @@ SEO_PAGES = {
         steps=[
             ("1. Sube tus facturas recibidas en PDF", "Selecciona los PDFs de tus proveedores o prueba el generador con 3 facturas de ejemplo."),
             ("2. Asignación automática de cuenta contable", "Clasifica suministros (628), servicios profesionales (623), alquileres (621) y software/explotación (629)."),
-            ("3. Exporta el libro .XLSX listo para inspección o gestoría", "Incluye numeración correlativa, trimestre fiscal, desglose de cuotas, huella SHA-256 y fila de sumatorios reales."),
+            ("3. Exporta el libro .XLSX para revisarlo o enviarlo a tu gestoría", "Incluye numeración correlativa, trimestre fiscal, desglose de cuotas, huella SHA-256 y fila de sumatorios reales."),
         ],
         benefits=[
             "Cumple con los campos obligatorios del Libro Registro de Facturas Recibidas de Hacienda.",

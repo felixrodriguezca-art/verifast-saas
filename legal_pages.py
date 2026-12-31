@@ -115,7 +115,7 @@ LEGAL_PAGES = {
           <h2 class="text-lg font-bold text-emerald-300">Resumen Técnico de Privacidad ("Zero-Retention" y Cero IA Externa)</h2>
           <p><strong>VeriFast.es</strong> ha sido diseñado bajo el principio de privacidad desde el diseño (Art. 25 RGPD):</p>
           <ul class="list-disc pl-5 space-y-1 text-slate-200">
-            <li><strong>100 % Procesamiento local sin APIs de IA de terceros:</strong> La lectura y extracción de datos de los PDFs se ejecuta íntegramente en nuestro propio servidor Python mediante la librería de código abierto <code>pypdf</code> y reglas deterministas propias. <strong>Jamás se envía ningún documento ni texto a OpenAI, Google Gemini ni servicios externos de OCR.</strong></li>
+            <li><strong>Procesamiento propio en servidor de la UE (Frankfurt) sin APIs de IA de terceros:</strong> La lectura y extracción de datos de los PDFs se ejecuta íntegramente en nuestro propio servidor Python mediante la librería de código abierto <code>pypdf</code> y reglas deterministas propias. <strong>Jamás se envía ningún documento ni texto a OpenAI, Google Gemini ni servicios externos de OCR.</strong></li>
             <li><strong>Procesamiento efímero en Memoria RAM (Sin almacenamiento en disco ni base de datos):</strong> Los archivos PDF y los libros Excel generados se procesan exclusivamente en buffers de memoria volátil (<code>io.BytesIO</code>) y <strong>se destruyen de forma inmediata y automática</strong> en cuanto concluye la petición HTTP.</li>
           </ul>
         </section>
@@ -249,10 +249,10 @@ LEGAL_PAGES = {
                   <td class="py-3 px-4">Identificador técnico aleatorio usado junto con un hash SHA-256 truncado y con sal en memoria RAM temporal para gestionar el límite de las 3 facturas de prueba gratuita sin obligar al usuario a registrarse.</td>
                 </tr>
                 <tr>
-                  <td class="py-3 px-4 font-mono text-emerald-400">verifast_pro_unlocked<br/>verifast_license_key</td>
-                  <td class="py-3 px-4"><code>localStorage</code> (propio en navegador)</td>
-                  <td class="py-3 px-4">Persistente</td>
-                  <td class="py-3 px-4">Conserva localmente en el navegador del comprador el estado activo de su licencia Pro tras realizar el pago en Stripe.</td>
+                  <td class="py-3 px-4 font-mono text-emerald-400">vf_session</td>
+                  <td class="py-3 px-4">Cookie HTTP firmada con HMAC-SHA256 (<code>HttpOnly</code>, <code>Secure</code>, <code>SameSite=Lax</code>, propia)</td>
+                  <td class="py-3 px-4">Hasta 90 días (pase trimestral) o 12 meses (licencias anuales), según caducidad de la licencia</td>
+                  <td class="py-3 px-4">Mantiene de forma segura y verificada en el servidor la sesión activa de una licencia contratada (tras el retorno de Stripe o alta manual), sin guardar claves en <code>localStorage</code>.</td>
                 </tr>
               </tbody>
             </table>
@@ -262,7 +262,7 @@ LEGAL_PAGES = {
 
         <section class="space-y-2">
           <h2 class="text-lg font-bold text-white">Cómo borrar o desactivar las cookies desde tu navegador</h2>
-          <p>El usuario puede eliminar en cualquier momento las cookies y datos locales de sitio desde los ajustes de privacidad de su navegador (Chrome, Firefox, Safari o Edge). Ten en cuenta que si borras los datos del sitio tras haber activado una licencia Pro, simplemente deberás volver a introducir tu clave de licencia (ej. desde tu enlace de confirmación) para reactivar el acceso.</p>
+          <p>El usuario puede eliminar en cualquier momento las cookies desde los ajustes de privacidad de su navegador (Chrome, Firefox, Safari o Edge) o pulsar "Cerrar sesión" en la portada. Si borras las cookies tras activar una licencia con Stripe, puedes recuperar tu acceso reabriendo tu enlace de retorno de Stripe o escribiendo a <a href="mailto:info@verifast.es" class="text-emerald-400 underline">info@verifast.es</a>.</p>
         </section>
         """,
     ),

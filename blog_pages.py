@@ -56,7 +56,7 @@ def _render_blog_shell(
         <div class="w-10 h-10 rounded-xl bg-emerald-500 flex items-center justify-center text-slate-950 font-black text-xl shadow-lg shadow-emerald-500/20">V</div>
         <div>
           <span class="font-extrabold text-xl tracking-tight text-white">VeriFast<span class="text-emerald-400">.es</span></span>
-          <span class="hidden sm:inline-block ml-2 text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">100% Local · Servidor UE</span>
+          <span class="hidden sm:inline-block ml-2 text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">Servidor en la UE (Frankfurt)</span>
         </div>
       </a>
       <nav class="flex items-center gap-4 text-sm" aria-label="Navegación principal">
