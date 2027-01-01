@@ -1,7 +1,9 @@
 """
 Páginas SEO programáticas de alta intención para captación orgánica gratuita en Google España.
-Se sirven automáticamente desde app.py e integran Schema.org (FAQPage + SoftwareApplication) y sitemap.xml.
+Se sirven automáticamente desde app.py e integran Schema.org (FAQPage) y sitemap.xml.
 """
+
+import json
 
 
 def _render_seo_template(
@@ -17,22 +19,23 @@ def _render_seo_template(
     benefits: list,
     faqs: list,
 ) -> str:
-    faq_json_items = []
-    faq_html_items = []
-    for q, a in faqs:
-        q_esc = q.replace('"', '\\"')
-        a_esc = a.replace('"', '\\"')
-        faq_json_items.append(
-            f'{{"@type":"Question","name":"{q_esc}","acceptedAnswer":{{"@type":"Answer","text":"{a_esc}"}}}}'
-        )
-        faq_html_items.append(
-            f"""
+    faq_entities = [
+        {"@type": "Question", "name": q, "acceptedAnswer": {"@type": "Answer", "text": a}}
+        for q, a in faqs
+    ]
+    faq_json_ld = json.dumps(
+        {"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": faq_entities},
+        ensure_ascii=False,
+    )
+    faq_html_items = [
+        f"""
             <div class="bg-slate-900/70 border border-slate-800 rounded-2xl p-5">
               <h3 class="font-bold text-white text-base">{q}</h3>
               <p class="text-slate-300 text-sm mt-2 leading-relaxed">{a}</p>
             </div>
             """
-        )
+        for q, a in faqs
+    ]
 
     steps_html = "".join(
         f"""
@@ -64,11 +67,7 @@ def _render_seo_template(
   <meta property="og:title" content="{title}" />
   <meta property="og:description" content="{meta_desc}" />
   <script type="application/ld+json">
-  {{
-    "@context": "https://schema.org",
-    "@type": "FAQPage",
-    "mainEntity": [{",".join(faq_json_items)}]
-  }}
+  {faq_json_ld}
   </script>
   <script src="https://cdn.tailwindcss.com"></script>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -98,7 +97,7 @@ def _render_seo_template(
         </a>
       </div>
       <p class="text-xs text-slate-400">
-        🔒 Sin registro ni correo · Tus PDFs se procesan al vuelo en memoria RAM y se borran al instante.
+        🔒 Sin registro ni correo · Tus PDFs se procesan en nuestro servidor de Frankfurt (UE), en memoria RAM, sin guardar los PDFs en disco ni enviarlos a APIs de IA externas.
       </p>
     </section>
 
@@ -170,26 +169,30 @@ def _render_guide_pdf_to_excel() -> str:
             "No. La herramienta solo trabaja con facturas recibidas, las de gastos, y no distingue unas de otras: si subes una factura tuya de venta, la cuenta como gasto y te descuadra el 303 y el 130. El libro de facturas expedidas es otro listado y se hace aparte.",
         ),
         (
-            "¿Puedo mandar el Excel a mi gestoría?",
-            "Sí. Es un .xlsx normal, sin macros ni formatos raros, y se abre en Excel, en LibreOffice y en Google Sheets.",
+            "¿Puedo enviar este Excel a mi gestoría?",
+            "Sí. Sirve para enviarlo a tu gestoría para revisión como hoja de trabajo auxiliar con columnas compatibles para facturas recibidas, sin macros ni formatos raros, y se abre en Excel, LibreOffice y Google Sheets. No es un fichero oficial ni se presenta solo ante la AEAT, por lo que conviene revisar siempre los datos y las cuotas antes de presentar nada.",
         ),
         (
             "¿Qué hago con las facturas en papel o escaneadas?",
             "Meterlas a mano en la tabla o pedir el PDF original al proveedor. Un escaneo sin texto no se puede leer.",
         ),
         (
-            "¿Hay que registrarse?",
-            "No. Se sube el PDF, se descarga el Excel y los archivos se borran al terminar la petición.",
+            "¿Hay que registrarse y dónde se procesan los PDFs?",
+            "No hace falta registrarse. Los PDFs se procesan en nuestro servidor de Frankfurt (UE), en memoria RAM, sin guardar los PDFs en disco ni enviarlos a APIs de IA externas; tras generar y devolver el Excel, los archivos se borran al terminar la petición.",
         ),
         (
             "¿Esto sustituye a la AEAT o a mi gestoría?",
             "No. Te ahorra el tecleo y el orden. La presentación y la decisión de qué es deducible siguen siendo tuyas.",
         ),
     ]
-    faq_json_items = [
-        f'{{"@type":"Question","name":"{q}","acceptedAnswer":{{"@type":"Answer","text":"{a}"}}}}'
+    faq_entities = [
+        {"@type": "Question", "name": q, "acceptedAnswer": {"@type": "Answer", "text": a}}
         for q, a in faqs
     ]
+    faq_json_ld = json.dumps(
+        {"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": faq_entities},
+        ensure_ascii=False,
+    )
     faq_html = "".join(
         f"""
         <div class="bg-slate-900/70 border border-slate-800 rounded-2xl p-5">
@@ -214,11 +217,7 @@ def _render_guide_pdf_to_excel() -> str:
   <meta property="og:title" content="{title}" />
   <meta property="og:description" content="{meta_desc}" />
   <script type="application/ld+json">
-  {{
-    "@context": "https://schema.org",
-    "@type": "FAQPage",
-    "mainEntity": [{",".join(faq_json_items)}]
-  }}
+  {faq_json_ld}
   </script>
   <script src="https://cdn.tailwindcss.com"></script>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -306,7 +305,7 @@ def _render_guide_pdf_to_excel() -> str:
       <section class="space-y-4">
         <h2 class="text-2xl font-extrabold text-white">Cómo lo hace VeriFast, y dónde se queda corto</h2>
         <p>
-          Subes los PDFs, se leen los datos fiscales de cada uno y descargas un Excel con una fila por factura, los totales por tipo de IVA, la base y cuota orientativa del 303 (referencia para operaciones interiores corrientes; bienes de inversión e intracomunitarias van aparte), las retenciones de IRPF (revisar Modelo 111 en profesionales o Modelo 115 en alquileres) y el total de gastos del trimestre para el Modelo 130. Antes de pagar puedes probarlo con tres facturas reales y descargar el Excel de muestra.
+          Subes los PDFs, se leen los datos fiscales en nuestro servidor de Frankfurt (UE), en memoria RAM, sin guardar los PDFs en disco ni enviarlos a APIs de IA externas, y descargas un Excel con una fila por factura, los totales por tipo de IVA, la base y cuota orientativa del 303 (referencia para operaciones interiores corrientes; bienes de inversión e intracomunitarias van aparte), las retenciones de IRPF (revisar Modelo 111 en profesionales o Modelo 115 en alquileres) y el total de gastos del trimestre para el Modelo 130. Antes de pagar puedes probarlo con tres facturas reales y descargar el Excel de muestra.
         </p>
         <div class="bg-amber-500/5 border border-amber-500/25 rounded-2xl p-5 space-y-2">
           <h3 class="font-bold text-amber-300 text-base">Lo que no hace, y conviene saberlo antes:</h3>
@@ -423,19 +422,19 @@ SEO_PAGES = {
         cta_text="Crear mi Libro Registro Excel Gratis (3 Facturas)",
         cta_href="/#herramienta",
         steps=[
-            ("1. Sube tus facturas recibidas en PDF", "Selecciona los PDFs de tus proveedores o prueba el generador con 3 facturas de ejemplo."),
-            ("2. Asignación automática de cuenta contable", "Clasifica suministros (628), servicios profesionales (623), alquileres (621) y software/explotación (629)."),
+            ("1. Sube tus facturas recibidas en PDF", "Selecciona los PDFs de tus proveedores o prueba el generador con 3 facturas de ejemplo. No subas facturas emitidas de venta."),
+            ("2. Cuenta contable orientativa (621–629, a revisar)", "Sugiere cuentas orientativas (alquileres 621, reparaciones 622, profesionales 623, transporte 624, seguros 625, banco 626, publicidad 627, suministros 628 y otros servicios 629) para revisar en el Excel."),
             ("3. Exporta el libro .XLSX para revisarlo o enviarlo a tu gestoría", "Incluye numeración correlativa, trimestre fiscal, desglose de cuotas, huella SHA-256 y fila de sumatorios reales."),
         ],
         benefits=[
-            "Cumple con los campos obligatorios del Libro Registro de Facturas Recibidas de Hacienda.",
+            "Estructura compatible AEAT con los campos habituales de un libro registro de facturas recibidas.",
             "Formato numérico y monetario nativo de Microsoft Excel (sin errores de comas ni CSV rotos).",
-            "Licencia especial Multi-NIF (99 €/año) para gestorías y asesorías que procesan decenas de clientes.",
-            "100% confidencial: procesamiento en memoria sin guardar documentos de tus clientes.",
+            "Licencia especial Multi-NIF (99 €/año, pago único) para gestorías y asesorías que procesan decenas de clientes.",
+            "Procesamiento en nuestro servidor de Frankfurt (UE), en memoria RAM, sin guardar los PDFs en disco ni enviarlos a APIs de IA externas.",
         ],
         faqs=[
-            ("¿Por qué es mejor un .XLSX nativo que un CSV para el Libro Registro de la AEAT?", "Los archivos CSV suelen desconfigurar los decimales en euros y mostrar avisos de pérdida de formato en Excel. Nuestro .xlsx nativo incluye anchos de columna ajustados, formato moneda (€), fórmulas =SUM() activas y una segunda hoja de liquidación tributaria."),
-            ("¿Soy una gestoría, puedo usarlo con facturas de múltiples clientes y NIFs?", "Sí. La Licencia Gestoría Multi-NIF permite procesar lotes ilimitados de facturas PDF de cualquier número de clientes y sociedades durante todo el año."),
+            ("¿Por qué es mejor un .XLSX nativo que un CSV para el Libro Registro?", "Los archivos CSV suelen desconfigurar los decimales en euros y mostrar avisos de pérdida de formato en Excel. Nuestro .xlsx nativo incluye anchos de columna ajustados, formato moneda (€), fórmulas =SUM() activas y una segunda hoja resumen orientativa (303, retenciones 111/115 y gastos del trimestre para el 130)."),
+            ("¿Soy una gestoría, puedo usarlo con facturas de múltiples clientes y NIFs?", "Sí. La Licencia Gestoría Multi-NIF (pago único anual) permite procesar lotes de facturas PDF recibidas de cualquier número de clientes y sociedades durante 12 meses."),
         ],
     ),
 }

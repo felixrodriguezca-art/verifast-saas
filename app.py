@@ -1163,7 +1163,7 @@ class VeriFastHandler(BaseHTTPRequestHandler):
         elif clean_path == "/api/health":
             self._send_json({
                 "status": "ok",
-                "service": "VeriFast Fiscal Engine v5.3.1 (EU-Frankfurt)",
+                "service": "VeriFast Fiscal Engine v5.3.2 (EU-Frankfurt)",
                 "region": "eu-central-frankfurt",
             })
 
