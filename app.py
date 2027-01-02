@@ -23,6 +23,27 @@ except ImportError:
     from xlsx_builder import build_aeat_xlsx, classify_account_pgc
 
 try:
+    from verifast_saas.fiscal_classifier import (
+        apply_classification_to_invoice,
+        detect_multiple_vat_rates,
+        detect_pdf_fiscal_signals,
+        sanitize_signals,
+        summarize_invoices_303,
+        EU_FOREIGN_VAT_RE,
+        NON_EU_TAX_ID_RE,
+    )
+except ImportError:
+    from fiscal_classifier import (
+        apply_classification_to_invoice,
+        detect_multiple_vat_rates,
+        detect_pdf_fiscal_signals,
+        sanitize_signals,
+        summarize_invoices_303,
+        EU_FOREIGN_VAT_RE,
+        NON_EU_TAX_ID_RE,
+    )
+
+try:
     from verifast_saas.seo_pages import SEO_PAGES
 except ImportError:
     try:
@@ -77,11 +98,17 @@ MAX_FREE_REAL_EXPORTS = 1
 MAX_FREE_DEMO_EXPORTS = 2
 MAX_BATCH_INVOICES = 60  # Tope técnico por lote/exportación para proteger los 512 MB de RAM en Render
 PLAN_19_MAX_INVOICES = 150
+MAX_POST_PAYLOAD_BYTES = 16 * 1024 * 1024      # 16 MB máx. por petición POST (subidas PDF / export)
+MAX_CLASSIFY_PAYLOAD_BYTES = 256 * 1024        # 256 KB máx. en POST /api/classify-invoices
+CLASSIFY_MAX_REQUESTS = 60                     # Máx. 60 reclasificaciones/min por IP hash
+CLASSIFY_WINDOW_SECONDS = 60
+EXTRACTED_SIGNALS_CACHE_MAX = 4000
 
-# Almacenes en memoria RAM (sin base de datos)
-QUOTA_STORE = {}          # Cuotas de prueba gratuita (por IP hash / cookie vf_sid)
-LICENSE_USAGE_STORE = {}  # Contadores de uso por licencia/sesión (sub = session_id o id de clave manual)
-AUTH_RATE_LIMIT = {}      # Rate-limit por IP hash para /api/unlock y verificación Stripe
+# Almacenes en memoria RAM (sin base de datos; sin almacenar datos personales de facturas)
+QUOTA_STORE = {}              # Cuotas de prueba gratuita (por IP hash / cookie vf_sid)
+LICENSE_USAGE_STORE = {}      # Contadores de uso por licencia/sesión (sub = session_id o id de clave manual)
+AUTH_RATE_LIMIT = {}          # Rate-limit por IP hash para /api/unlock, verificación Stripe y /api/classify-invoices
+EXTRACTED_SIGNALS_CACHE = {}  # Solo señales fiscales no personales (ej. importacion_dua, foreign_eu, multi_vat) indexadas por extract_id/huella
 
 UNLOCK_MAX_FAILURES = 8
 UNLOCK_WINDOW_SECONDS = 900
@@ -195,6 +222,104 @@ def verify_session_token(token: str):
         }
     except Exception:
         return None
+
+
+def _get_fiscal_token_secret() -> str:
+    return _get_session_secret() or _get_ip_hash_salt()
+
+
+def _sign_fiscal_ctx(extract_id: str, signals: list, motivo_lectura: str, no_text_detected: bool) -> str:
+    """Firma con HMAC-SHA256 el contexto fiscal extraído en servidor para evitar que el cliente lo borre o manipule."""
+    payload = {
+        "eid": str(extract_id or ""),
+        "s": sanitize_signals(signals),
+        "ml": str(motivo_lectura or ""),
+        "nt": bool(no_text_detected),
+    }
+    raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    p_b64 = _b64url_encode(raw)
+    sig = hmac.new(_get_fiscal_token_secret().encode("utf-8"), p_b64.encode("ascii"), hashlib.sha256).digest()
+    return f"{p_b64}.{_b64url_encode(sig)}"
+
+
+def _verify_fiscal_ctx(token: str):
+    """Verifica el token HMAC de contexto fiscal; devuelve dict si es íntegro o None si fue alterado/inválido."""
+    if not token or "." not in token:
+        return None
+    try:
+        p_b64, s_b64 = token.split(".", 1)
+        expected = hmac.new(_get_fiscal_token_secret().encode("utf-8"), p_b64.encode("ascii"), hashlib.sha256).digest()
+        if not hmac.compare_digest(_b64url_decode(s_b64), expected):
+            return None
+        data = json.loads(_b64url_decode(p_b64).decode("utf-8"))
+        return {
+            "eid": str(data.get("eid", "")),
+            "signals": sanitize_signals(data.get("s", [])),
+            "motivo_lectura": str(data.get("ml", "") or ""),
+            "no_text_detected": bool(data.get("nt", False)),
+        }
+    except Exception:
+        return None
+
+
+def _cache_extracted_fiscal_ctx(extract_id: str, huella: str, signals: list, motivo_lectura: str, no_text_detected: bool):
+    """Guarda en RAM acotada (sin PII) las señales extraídas del PDF por extract_id y huella original."""
+    entry = {
+        "signals": sanitize_signals(signals),
+        "motivo_lectura": str(motivo_lectura or ""),
+        "no_text_detected": bool(no_text_detected),
+    }
+    while len(EXTRACTED_SIGNALS_CACHE) >= EXTRACTED_SIGNALS_CACHE_MAX:
+        EXTRACTED_SIGNALS_CACHE.pop(next(iter(EXTRACTED_SIGNALS_CACHE)))
+    if extract_id:
+        EXTRACTED_SIGNALS_CACHE[f"eid:{extract_id}"] = entry
+    if huella:
+        EXTRACTED_SIGNALS_CACHE[f"h:{huella}"] = entry
+
+
+def _restore_server_fiscal_context(inv: dict) -> dict:
+    """
+    Reconstruye en servidor el contexto fiscal autoritativo de una factura antes de clasificar/exportar:
+      - Ignora cualquier clasificación previa enviada por el cliente (incluida_303, clasificacion_303, etc.).
+      - Combina (unión restrictiva) el token HMAC firmado, la caché en servidor por extract_id/huella
+        y las señales permitidas que vengan en el payload. Un cliente nunca puede eliminar flags del servidor.
+    """
+    for forged_key in ("incluida_303", "clasificacion_303", "motivo_fiscal", "es_abono"):
+        inv.pop(forged_key, None)
+
+    merged_signals = set(sanitize_signals(inv.get("fiscal_signals")))
+    motivo_lectura = str(inv.get("motivo_lectura", "") or "").strip()
+    no_text = bool(inv.get("no_text_detected", False))
+
+    tok_ctx = _verify_fiscal_ctx(str(inv.get("fiscal_token", "") or ""))
+    if tok_ctx:
+        merged_signals.update(tok_ctx["signals"])
+        if tok_ctx["motivo_lectura"] and not motivo_lectura:
+            motivo_lectura = tok_ctx["motivo_lectura"]
+        if tok_ctx["no_text_detected"]:
+            no_text = True
+
+    eid = str(inv.get("extract_id", "") or "").strip()
+    huella = str(inv.get("huella_sha256", "") or "").strip()
+    for cache_key in (f"eid:{eid}" if eid else "", f"h:{huella}" if huella else ""):
+        if not cache_key:
+            continue
+        cached = EXTRACTED_SIGNALS_CACHE.get(cache_key)
+        if cached:
+            merged_signals.update(cached["signals"])
+            if cached["motivo_lectura"] and not motivo_lectura:
+                motivo_lectura = cached["motivo_lectura"]
+            if cached["no_text_detected"]:
+                no_text = True
+
+    inv["fiscal_signals"] = sorted(merged_signals)
+    if motivo_lectura:
+        inv["motivo_lectura"] = motivo_lectura
+    if no_text:
+        inv["no_text_detected"] = True
+    if eid or merged_signals or motivo_lectura or no_text:
+        inv["fiscal_token"] = _sign_fiscal_ctx(eid, inv["fiscal_signals"], motivo_lectura, no_text)
+    return inv
 
 
 def _check_rate_limit(bucket_key: str, max_attempts: int, window_seconds: int) -> bool:
@@ -625,14 +750,31 @@ def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") ->
     emitter_cifs, emitter_pnifs = _extract_ids_from_text(emitter_text)
     all_doc_cifs, all_doc_pnifs = _extract_ids_from_text(norm_text)
 
+    # Detectar señales fiscales (extranjero UE/no-UE, intracomunitaria, ISP, DUA, bien de inversión, exenta)
+    fiscal_signals = detect_pdf_fiscal_signals(emitter_text, norm_text)
+
+    # Extraer VAT/Tax ID extranjero del bloque emisor (ej. IE3668997OH, LU26375245, GB..., EIN...)
+    foreign_emitter_ids = []
+    for fre in (EU_FOREIGN_VAT_RE, NON_EU_TAX_ID_RE):
+        for fm in fre.finditer(emitter_text):
+            raw_fid = fm.group(0).strip()
+            # Extraer solo el código sin etiqueta previa ("VAT ID: IE3668997OH" -> "IE3668997OH")
+            code_m = re.search(r"([A-Z]{2,3}[-\s]?[A-Z0-9-]{6,14}|EIN\s*[:#.-]?\s*\d{2}-?\d{7})", raw_fid, re.IGNORECASE)
+            if code_m:
+                fid = re.sub(r"\s+", " ", code_m.group(1).strip().upper())
+                if fid not in foreign_emitter_ids:
+                    foreign_emitter_ids.append(fid)
+
+    is_emitter_foreign = ("foreign_eu" in fiscal_signals) or ("foreign_non_eu" in fiscal_signals) or bool(foreign_emitter_ids)
+
     corp_cifs = explicit_cifs or emitter_cifs
     person_nifs = explicit_pnifs or emitter_pnifs
-    # Solo caer al documento completo si el bloque emisor no contenía ningún NIF/CIF
-    if not corp_cifs and not person_nifs:
+    # Solo caer al documento completo si NO es emisor extranjero y NO había bloque cliente separado
+    if not corp_cifs and not person_nifs and not is_emitter_foreign and not client_lines:
         corp_cifs = all_doc_cifs
         person_nifs = all_doc_pnifs
 
-    all_nifs = list(dict.fromkeys(all_doc_cifs + all_doc_pnifs))
+    all_nifs = list(dict.fromkeys(all_doc_cifs + all_doc_pnifs + foreign_emitter_ids))
 
     # 2. Extraer Proveedor / Razón Social (priorizando EMISOR explícito y bloque emisor, nunca cliente)
     proveedor = ""
@@ -645,8 +787,8 @@ def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") ->
             proveedor = cleaned
             break
 
-    # 2b. Directorio de grandes emisores en el bloque emisor
-    if not proveedor:
+    # 2b. Directorio de grandes emisores en el bloque emisor (solo si el emisor no es extranjero)
+    if not proveedor and not is_emitter_foreign:
         for kw, (k_cif, k_name) in KNOWN_CORPORATE_CIFS.items():
             if kw in emitter_low:
                 proveedor = k_name
@@ -654,7 +796,7 @@ def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") ->
                 break
 
     corp_regex = re.compile(
-        r"\b(?:S\.?L\.?U\.?|S\.?A\.?U\.?|S\.?L\.?P\.?|S\.?L\.?|S\.?A\.?|S\.?C\.?P\.?|S\.?COOP\.?|C\.?B\.?|S\.?A\.?R\.?L\.?|GMBH|LTD|INC)\b",
+        r"\b(?:S\.?L\.?U\.?|S\.?A\.?U\.?|S\.?L\.?P\.?|S\.?L\.?|S\.?A\.?|S\.?C\.?P\.?|S\.?COOP\.?|C\.?B\.?|S\.?A\.?R\.?L\.?|GMBH|LTD|LIMITED|INC\.?|LLC|L\.L\.C\.|CORP\.?|B\.V\.|S\.A\.S\.|S\.R\.L\.)\b",
         re.IGNORECASE
     )
 
@@ -670,11 +812,12 @@ def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") ->
             candidates.sort(key=lambda x: x[0])
             proveedor = candidates[0][1]
 
-    # 2d. Buscar alrededor del NIF/CIF del emisor (captura autónomos persona física sin S.L.)
-    if not proveedor and (corp_cifs or person_nifs):
-        target_nif = corp_cifs[0] if corp_cifs else person_nifs[0]
+    # 2d. Buscar alrededor del NIF/CIF/VAT del emisor (captura autónomos persona física o extranjeros)
+    if not proveedor and (corp_cifs or person_nifs or foreign_emitter_ids):
+        target_nif = corp_cifs[0] if corp_cifs else (foreign_emitter_ids[0] if foreign_emitter_ids else person_nifs[0])
+        target_norm = re.sub(r"[-\s]", "", target_nif.upper())
         for idx, ln in enumerate(emitter_lines):
-            if target_nif in re.sub(r"[-\s]", "", ln.upper()):
+            if target_norm in re.sub(r"[-\s]", "", ln.upper()):
                 same_line = _clean_vendor_name(ln)
                 if len(same_line) >= 4 and not _is_generic_boilerplate_line(same_line):
                     proveedor = same_line
@@ -691,14 +834,16 @@ def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") ->
     if not proveedor:
         proveedor = "REVISAR"
 
-    # 3. Asignar NIF/CIF del Emisor (sin inventar B00000000 ni robar el del cliente)
-    if corp_cifs:
+    # 3. Asignar NIF/CIF/VAT del Emisor (sin inventar B00000000 ni robar el del cliente)
+    if foreign_emitter_ids and not corp_cifs:
+        nif_proveedor = foreign_emitter_ids[0]
+    elif corp_cifs:
         nif_proveedor = corp_cifs[0]
     elif known_cif_override:
         nif_proveedor = known_cif_override
     elif person_nifs and not corp_regex.search(proveedor):
         nif_proveedor = person_nifs[0]
-    elif person_nifs:
+    elif person_nifs and not is_emitter_foreign:
         nif_proveedor = person_nifs[0]
     else:
         nif_proveedor = "REVISAR"
@@ -718,6 +863,10 @@ def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") ->
         r"\b(\d{1,2})\s*(?:de\s+)?(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre|ene|feb|mar|abr|may|jun|jul|ago|sep|oct|nov|dic)\.?\s*(?:de\s+|del\s+)?(20[12]\d)\b",
         norm_text, re.IGNORECASE
     )
+    date_mdy_es_match = re.search(
+        r"\b(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre|ene|feb|mar|abr|may|jun|jul|ago|sep|oct|nov|dic)\.?\s+(\d{1,2}),\s*(20[12]\d)\b",
+        norm_text, re.IGNORECASE
+    )
     if date_num_match:
         d, m, y = date_num_match.groups()
         if 1 <= int(m) <= 12 and 1 <= int(d) <= 31:
@@ -730,12 +879,16 @@ def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") ->
         d, m_name, y = date_text_match.groups()
         m = months_es.get(m_name.lower(), "01")
         fecha = f"{y}-{m}-{int(d):02d}"
+    elif date_mdy_es_match:
+        m_name, d, y = date_mdy_es_match.groups()
+        m = months_es.get(m_name.lower(), "01")
+        fecha = f"{y}-{m}-{int(d):02d}"
 
     # 5. Extraer Nº Factura real (soporta Nº, N.º, N°, N., NUM., NÚM., Nº., con/sin espacio o dos puntos)
     num_factura = ""
     num_marker = r"(?:n\.?\s*[º°]\.?|n[úu]m(?:ero)?\.?|no\.|n\.(?!\s*i\.?\s*f\b)|#)"
     inv_num_patterns = [
-        rf"\b(?:factura|fra\.?)\s*{num_marker}\s*[:#.-]?\s*([A-Z0-9][A-Z0-9/_-]{{2,26}})",
+        rf"\b(?:factura(?:\s+(?:rectificativa|de\s+abono|simplificada))?|nota\s+de\s+abono|fra\.?)\s*{num_marker}\s*[:#.-]?\s*([A-Z0-9][A-Z0-9/_-]{{2,26}})",
         rf"(?:n[úu]mero\s+de\s+factura|{num_marker}\s*(?:de\s*)?factura|{num_marker}\s*(?:de\s*)?venta|invoice\s*(?:no\.?|number|#))\s*[:#.-]?\s*([A-Z0-9][A-Z0-9/_-]{{2,26}})",
         r"\b(?:factura|fra\.?|serie)\s*[:#.-]?\s+([A-Z0-9][A-Z0-9/_-]{3,26})",
         rf"\brecibo\s*{num_marker}?\s*[:#.-]?\s*([A-Z0-9][A-Z0-9/_-]{{3,24}})",
@@ -777,11 +930,63 @@ def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") ->
 
     all_amounts = parse_euro_floats(norm_text)
 
-    has_explicit_iva = bool(re.search(r"\b(?:iva|i\.v\.a\.|21(?:[.,]00)?\s*%|10(?:[.,]00)?\s*%|4(?:[.,]00)?\s*%)\b", norm_text, re.IGNORECASE))
-    is_exempt_doc = bool(re.search(r"\b(?:exento|iva\s*0\s*%|0(?:[.,]00)?\s*%\s*iva|p[óo]liza|seguro|recibos?)\b", norm_text, re.IGNORECASE)) and not has_explicit_iva
+    # Detectar importes negativos explícitos en totales/bases de factura (abonos / rectificativas),
+    # evitando confundir líneas de descuento negativo ('Descuento total: -15,00') o retención IRPF ('IRPF total: -67,50').
+    explicit_invoice_total_matches = re.findall(
+        r"(?:total\s+factura|total\s+a\s+pagar|importe\s+total|total\s+con\s+iva|total\s+eur|total\s+euros|total\s*\(?€\)?|a\s+pagar)\s*[:€$]?\s*(-?)\s*(\d{1,3}(?:[.,]\d{3})*[.,]\d{2})",
+        norm_text, re.IGNORECASE
+    )
+    generic_total_matches = []
+    for m_tot in re.finditer(
+        r"(?<!\w)total\s*[:€$]?\s*(-?)\s*(\d{1,3}(?:[.,]\d{3})*[.,]\d{2})",
+        norm_text, re.IGNORECASE
+    ):
+        prefix_before_total = norm_text[max(0, m_tot.start() - 28):m_tot.start()].lower()
+        if re.search(r"(?:descuento|dto\.?|retenci[óo]n|irpf|ahorro|bonificaci[óo]n|iva|cuota)\s*$", prefix_before_total):
+            continue
+        generic_total_matches.append((m_tot.group(1), m_tot.group(2)))
 
-    if is_exempt_doc or not has_explicit_iva:
+    signed_total_matches = explicit_invoice_total_matches or generic_total_matches
+    has_negative_explicit_total = any(sign == "-" for sign, _ in explicit_invoice_total_matches)
+    has_positive_explicit_total = any(sign == "" for sign, _ in explicit_invoice_total_matches)
+    has_negative_generic_total = any(sign == "-" for sign, _ in generic_total_matches)
+    has_positive_total = has_positive_explicit_total or any(sign == "" for sign, _ in generic_total_matches)
+    has_negative_base = bool(re.search(
+        r"(?:base\s+imponible|subtotal)\s*[:€$]?\s*-\s*\d{1,3}(?:[.,]\d{3})*[.,]\d{2}",
+        norm_text, re.IGNORECASE
+    ))
+    is_negative_invoice = (
+        has_negative_explicit_total
+        or (has_negative_generic_total and not has_positive_explicit_total)
+        or (has_negative_base and not has_positive_total)
+    )
+    if is_negative_invoice and "abono_rectificativa" not in fiscal_signals:
+        fiscal_signals.append("abono_rectificativa")
+
+    # Detectar facturas con varios tipos de IVA simultáneos (ej. 21 % y 10 % a la vez)
+    multi_vat_rates = detect_multiple_vat_rates(norm_text)
+    is_multi_vat = len(multi_vat_rates) >= 2
+    if is_multi_vat and "multi_vat" not in fiscal_signals:
+        fiscal_signals.append("multi_vat")
+
+    has_positive_spanish_rate = bool(re.search(r"\b(?:21(?:[.,]00)?|10(?:[.,]00)?|4(?:[.,]00)?)\s*%", norm_text))
+    has_explicit_zero_or_isp = bool(re.search(
+        r"(?:\b(?:exent[ao]|sin\s+iva|no\s+sujet[ao]|reverse\s+charge|inversi[óo]n\s+del\s+sujeto\s+pasivo|"
+        r"art[íi]culo\s+196\s+de\s+la\s+directiva|2006/112/cee|p[óo]liza|seguro|recibos?)\b|"
+        r"\b(?:iva|i\.v\.a\.|vat)\s*\(?\s*0(?:[.,]00)?\s*%|\b0(?:[.,]00)?\s*%\s*(?:iva|i\.v\.a\.|vat)\b|\(\s*0(?:[.,]00)?\s*%\s*\))",
+        norm_text, re.IGNORECASE
+    ))
+    has_explicit_iva_word = bool(re.search(r"\b(?:iva|i\.v\.a\.)\b", norm_text, re.IGNORECASE))
+
+    if is_multi_vat:
+        # No inventar un único tipo ni un tipo medio cuando coexisten varios tipos de IVA
         tipo_iva = 0
+    elif has_explicit_zero_or_isp and not has_positive_spanish_rate:
+        tipo_iva = 0
+    elif not has_positive_spanish_rate and not has_explicit_iva_word:
+        tipo_iva = 0
+    elif re.search(r"\b21(?:[.,]00)?\s*%", norm_text):
+        tipo_iva = 21
     elif re.search(r"\b10(?:[.,]00)?\s*%", norm_text):
         tipo_iva = 10
     elif re.search(r"\b4(?:[.,]00)?\s*%", norm_text):
@@ -798,62 +1003,82 @@ def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") ->
         tipo_irpf = 7
 
     total_candidates = []
-    for m in re.finditer(
-        r"(?:total\s+factura|total\s+a\s+pagar|importe\s+total|total\s+con\s+iva|total\s+eur|total\s+euros|total\s*\(?€\)?|a\s+pagar)\s*[:€$]?\s*(\d{1,3}(?:[.,]\d{3})*[.,]\d{2})",
-        norm_text, re.IGNORECASE
-    ):
-        total_candidates.extend(parse_euro_floats(m.group(1)))
+    for _, raw_val in signed_total_matches:
+        total_candidates.extend(parse_euro_floats(raw_val))
 
     non_rate_amounts = [v for v in all_amounts if v not in (21.0, 10.0, 4.0, 19.0, 15.0, 7.0)] or all_amounts
     max_doc_amount = max(non_rate_amounts) if non_rate_amounts else 0.0
 
     matched_triplet = None
-    if tipo_iva > 0:
-        unique_desc = sorted(set(non_rate_amounts), reverse=True)
-        amount_set = set(all_amounts)
-        for t_cand in unique_desc:
-            if max_doc_amount >= 5.0 and (t_cand < 2.0 or t_cand < max_doc_amount * 0.45):
-                continue
-            for rate in (tipo_iva, 21, 10, 4):
-                for b_cand in unique_desc:
-                    if b_cand >= t_cand:
-                        continue
-                    c_expected = round(b_cand * (rate / 100.0), 2)
-                    irpf_expected = round(b_cand * (tipo_irpf / 100.0), 2)
-                    t_expected = round(b_cand + c_expected - irpf_expected, 2)
-                    if abs(t_cand - t_expected) <= 0.02:
-                        has_cuota_in_doc = any(abs(a - c_expected) <= 0.02 for a in amount_set)
-                        if has_cuota_in_doc or t_cand == max_doc_amount or (total_candidates and t_cand in total_candidates):
-                            matched_triplet = (b_cand, rate, round(t_cand - b_cand + irpf_expected, 2), t_cand)
-                            break
+    if is_multi_vat:
+        # En factura multi-IVA: leer total y sumar bases/cuotas etiquetadas si existen, sin forzar un tipo único
+        total = max(total_candidates) if total_candidates else max_doc_amount
+        per_rate_bases = []
+        for m in re.finditer(r"base(?:\s+imponible)?\s*(?:al\s+)?(?:21|10|4)(?:[.,]00)?\s*%\s*[:€$]?\s*(-?\s*\d{1,3}(?:[.,]\d{3})*[.,]\d{2})", norm_text, re.IGNORECASE):
+            per_rate_bases.extend(parse_euro_floats(m.group(1)))
+        per_rate_ivas = []
+        for m in re.finditer(r"(?:cuota\s+)?iva\s*(?:21|10|4)(?:[.,]00)?\s*%\s*[:€$]?\s*(-?\s*\d{1,3}(?:[.,]\d{3})*[.,]\d{2})", norm_text, re.IGNORECASE):
+            per_rate_ivas.extend(parse_euro_floats(m.group(1)))
+        base_imponible = round(sum(per_rate_bases), 2) if len(per_rate_bases) >= 2 else 0.0
+        cuota_iva = round(sum(per_rate_ivas), 2) if len(per_rate_ivas) >= 2 else 0.0
+        cuota_irpf = 0.0
+    else:
+        if tipo_iva > 0:
+            unique_desc = sorted(set(non_rate_amounts), reverse=True)
+            amount_set = set(all_amounts)
+            for t_cand in unique_desc:
+                if max_doc_amount >= 5.0 and (t_cand < 2.0 or t_cand < max_doc_amount * 0.45):
+                    continue
+                for rate in (tipo_iva, 21, 10, 4):
+                    for b_cand in unique_desc:
+                        if b_cand >= t_cand:
+                            continue
+                        c_expected = round(b_cand * (rate / 100.0), 2)
+                        irpf_expected = round(b_cand * (tipo_irpf / 100.0), 2)
+                        t_expected = round(b_cand + c_expected - irpf_expected, 2)
+                        if abs(t_cand - t_expected) <= 0.02:
+                            has_cuota_in_doc = any(abs(a - c_expected) <= 0.02 for a in amount_set)
+                            if has_cuota_in_doc or t_cand == max_doc_amount or (total_candidates and t_cand in total_candidates):
+                                matched_triplet = (b_cand, rate, round(t_cand - b_cand + irpf_expected, 2), t_cand)
+                                break
+                    if matched_triplet:
+                        break
                 if matched_triplet:
                     break
-            if matched_triplet:
-                break
 
-    if matched_triplet:
-        base_imponible, tipo_iva, cuota_iva, total = matched_triplet
-        cuota_irpf = round(base_imponible * (tipo_irpf / 100.0), 2)
-    else:
-        if total_candidates and max(total_candidates) >= max_doc_amount * 0.5:
-            total = max(total_candidates)
-        elif max_doc_amount > 0:
-            total = max_doc_amount
+        if matched_triplet:
+            base_imponible, tipo_iva, cuota_iva, total = matched_triplet
+            cuota_irpf = round(base_imponible * (tipo_irpf / 100.0), 2)
         else:
-            total = 0.0
+            if total_candidates and max(total_candidates) >= max_doc_amount * 0.5:
+                total = max(total_candidates)
+            elif max_doc_amount > 0:
+                total = max_doc_amount
+            else:
+                total = 0.0
 
-        divisor = 1.0 + (tipo_iva / 100.0) - (tipo_irpf / 100.0)
-        base_imponible = round(total / divisor, 2) if divisor > 0 else total
-        cuota_iva = round(base_imponible * (tipo_iva / 100.0), 2)
-        cuota_irpf = round(base_imponible * (tipo_irpf / 100.0), 2)
-        diff = round(total - (base_imponible + cuota_iva - cuota_irpf), 2)
-        if abs(diff) <= 0.05 and total > 0 and tipo_iva > 0:
-            cuota_iva = round(cuota_iva + diff, 2)
+            divisor = 1.0 + (tipo_iva / 100.0) - (tipo_irpf / 100.0)
+            base_imponible = round(total / divisor, 2) if divisor > 0 else total
+            cuota_iva = round(base_imponible * (tipo_iva / 100.0), 2)
+            cuota_irpf = round(base_imponible * (tipo_irpf / 100.0), 2)
+            diff = round(total - (base_imponible + cuota_iva - cuota_irpf), 2)
+            if abs(diff) <= 0.05 and total > 0 and tipo_iva > 0:
+                cuota_iva = round(cuota_iva + diff, 2)
+
+    if is_negative_invoice:
+        base_imponible = -abs(base_imponible)
+        cuota_iva = -abs(cuota_iva)
+        cuota_irpf = -abs(cuota_irpf)
+        total = -abs(total)
 
     # Clasificar concepto contable orientativo (621-629) usando las reglas unificadas de xlsx_builder
     concepto = classify_account_pgc(low_text)
+    if "importacion_dua" in fiscal_signals and "dua" not in concepto.lower():
+        concepto = f"Importación / DUA — {concepto}"
 
-    return {
+    final_total = round(total, 2) if is_multi_vat else round(base_imponible + cuota_iva - cuota_irpf, 2)
+
+    result = {
         "fecha": fecha,
         "num_factura": num_factura,
         "proveedor": proveedor,
@@ -864,11 +1089,13 @@ def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") ->
         "cuota_iva": cuota_iva,
         "tipo_irpf": tipo_irpf,
         "cuota_irpf": cuota_irpf,
-        "total": round(base_imponible + cuota_iva - cuota_irpf, 2),
+        "total": final_total,
         "categoria_aeat": concepto,
         "deducible_100": True,
-        "integrity_status": "Verificado - Huella generada"
+        "integrity_status": "Verificado - Huella generada",
+        "fiscal_signals": fiscal_signals,
     }
+    return apply_classification_to_invoice(result, raw_text=norm_text)
 
 
 def analyze_invoice_with_ai_or_fallback(text: str, filename: str = "factura.pdf", pdf_bytes: bytes = b"") -> dict:
@@ -1163,7 +1390,7 @@ class VeriFastHandler(BaseHTTPRequestHandler):
         elif clean_path == "/api/health":
             self._send_json({
                 "status": "ok",
-                "service": "VeriFast Fiscal Engine v5.3.2 (EU-Frankfurt)",
+                "service": "VeriFast Fiscal Engine v5.3.3 (EU-Frankfurt)",
                 "region": "eu-central-frankfurt",
             })
 
@@ -1179,7 +1406,20 @@ class VeriFastHandler(BaseHTTPRequestHandler):
         ip_key, sid_key, sid, is_new_sid = self._resolve_client_identity()
         cookie_to_set = sid if is_new_sid else ""
 
-        length = int(self.headers.get("Content-Length", "0"))
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self._send_json({"ok": False, "message": "Content-Length inválido."}, status=400, set_sid=cookie_to_set)
+            return
+
+        max_allowed_bytes = MAX_CLASSIFY_PAYLOAD_BYTES if self.path == "/api/classify-invoices" else MAX_POST_PAYLOAD_BYTES
+        if length < 0 or length > max_allowed_bytes:
+            self._send_json({
+                "ok": False,
+                "message": f"Tamaño de petición excedido (máximo {max_allowed_bytes // 1024} KB)."
+            }, status=413, set_sid=cookie_to_set)
+            return
+
         raw_body = self.rfile.read(length) if length > 0 else b"{}"
         try:
             payload = json.loads(raw_body.decode("utf-8"))
@@ -1291,6 +1531,48 @@ class VeriFastHandler(BaseHTTPRequestHandler):
             clear_hdr = _build_clear_cookie_header("vf_session")
             self._send_json({"ok": True, "authenticated": False}, status=200, set_sid=cookie_to_set, extra_cookies=[clear_hdr])
 
+        elif self.path == "/api/classify-invoices":
+            rl_key = f"classify:{ip_key}"
+            if not _check_rate_limit(rl_key, CLASSIFY_MAX_REQUESTS, CLASSIFY_WINDOW_SECONDS):
+                self._send_json({
+                    "ok": False,
+                    "message": "Demasiadas peticiones de clasificación. Espera unos segundos."
+                }, status=429, set_sid=cookie_to_set)
+                return
+            _record_rate_limit_hit(rl_key, CLASSIFY_WINDOW_SECONDS)
+
+            invoices = payload.get("invoices", [])
+            if not isinstance(invoices, list):
+                self._send_json({"ok": False, "message": "Formato de lista de facturas no válido."}, status=400, set_sid=cookie_to_set)
+                return
+
+            max_rows = MAX_BATCH_INVOICES if active_session else MAX_FREE_REAL_PDFS
+            if len(invoices) > max_rows:
+                if not active_session:
+                    self._send_json({
+                        "ok": False,
+                        "limit_reached": True,
+                        "message": f"La versión gratuita permite clasificar hasta {MAX_FREE_REAL_PDFS} facturas. Activa un plan para lotes de hasta {MAX_BATCH_INVOICES} facturas."
+                    }, status=403, set_sid=cookie_to_set)
+                else:
+                    self._send_json({
+                        "ok": False,
+                        "message": f"Máximo {MAX_BATCH_INVOICES} facturas por lote para proteger la memoria del servidor."
+                    }, status=400, set_sid=cookie_to_set)
+                return
+
+            cleaned_invoices = []
+            for item in invoices:
+                if isinstance(item, dict):
+                    cleaned_invoices.append(_restore_server_fiscal_context(dict(item)))
+
+            summary = summarize_invoices_303(cleaned_invoices)
+            self._send_json({
+                "ok": True,
+                "invoices": cleaned_invoices,
+                "summary": summary,
+            }, set_sid=cookie_to_set)
+
         elif self.path == "/api/extract-pdf":
             is_demo = bool(payload.get("is_demo", False))
             usage = self._get_usage_counts(ip_key, sid_key)
@@ -1343,6 +1625,10 @@ class VeriFastHandler(BaseHTTPRequestHandler):
                 extracted_text = raw_text
 
             invoice_data = analyze_invoice_with_ai_or_fallback(extracted_text, filename, pdf_bytes)
+            if no_text_detected:
+                invoice_data["no_text_detected"] = True
+                invoice_data["motivo_lectura"] = "PDF sin texto (posible escaneo o foto)"
+                apply_classification_to_invoice(invoice_data)
             huella = compute_integrity_hash(
                 invoice_data["nif"],
                 invoice_data["num_factura"],
@@ -1350,7 +1636,23 @@ class VeriFastHandler(BaseHTTPRequestHandler):
                 invoice_data["cuota_iva"],
                 invoice_data["total"],
             )
+            extract_id = uuid.uuid4().hex[:16]
             invoice_data["huella_sha256"] = huella
+            invoice_data["extract_id"] = extract_id
+            invoice_data["fiscal_signals"] = sanitize_signals(invoice_data.get("fiscal_signals"))
+            invoice_data["fiscal_token"] = _sign_fiscal_ctx(
+                extract_id,
+                invoice_data["fiscal_signals"],
+                str(invoice_data.get("motivo_lectura", "") or ""),
+                bool(invoice_data.get("no_text_detected", False)),
+            )
+            _cache_extracted_fiscal_ctx(
+                extract_id,
+                huella,
+                invoice_data["fiscal_signals"],
+                str(invoice_data.get("motivo_lectura", "") or ""),
+                bool(invoice_data.get("no_text_detected", False)),
+            )
             updated_usage = self._get_usage_counts(ip_key, sid_key)
 
             resp_data = {
@@ -1415,22 +1717,29 @@ class VeriFastHandler(BaseHTTPRequestHandler):
                 FUNNEL_STATS["pro_excel_exports"] += 1
 
             FUNNEL_STATS["excel_exports"] += 1
+            sanitized_invoices = []
             for inv in invoices:
-                inv["huella_sha256"] = compute_integrity_hash(
-                    inv.get("nif", "B00000000"),
-                    inv.get("num_factura", "F-001"),
-                    inv.get("fecha", datetime.date.today().isoformat()),
-                    float(inv.get("cuota_iva", 0.0)),
-                    float(inv.get("total", 0.0)),
+                if not isinstance(inv, dict):
+                    continue
+                inv_copy = _restore_server_fiscal_context(dict(inv))
+                inv_copy["huella_sha256"] = compute_integrity_hash(
+                    inv_copy.get("nif", "B00000000"),
+                    inv_copy.get("num_factura", "F-001"),
+                    inv_copy.get("fecha", datetime.date.today().isoformat()),
+                    float(inv_copy.get("cuota_iva", 0.0)),
+                    float(inv_copy.get("total", 0.0)),
                 )
+                sanitized_invoices.append(inv_copy)
 
-            xlsx_bytes = build_aeat_xlsx(invoices, is_free_sample=not is_pro_valid)
+            summary = summarize_invoices_303(sanitized_invoices)
+            xlsx_bytes = build_aeat_xlsx(sanitized_invoices, is_free_sample=not is_pro_valid)
             xlsx_b64 = base64.b64encode(xlsx_bytes).decode("ascii")
             suffix = "_Muestra_Gratis_3_Facturas" if not is_pro_valid else ""
 
             self._send_json({
                 "ok": True,
                 "is_free_sample": not is_pro_valid,
+                "summary": summary,
                 "xlsx_base64": xlsx_b64,
                 "filename": f"Libro_Registro_Excel_{datetime.date.today().isoformat()}{suffix}.xlsx"
             }, set_sid=cookie_to_set)

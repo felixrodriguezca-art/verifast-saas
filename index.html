@@ -114,14 +114,14 @@
       <!-- Tarjetas de Resumen Fiscal en Vivo -->
       <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div class="glass-card rounded-2xl p-5">
-          <div class="text-xs uppercase tracking-wider text-slate-400 font-semibold">Base imponible de gastos</div>
+          <div class="text-xs uppercase tracking-wider text-slate-400 font-semibold">Base imponible · Casilla 28</div>
           <div id="statBase" class="text-2xl font-extrabold text-white mt-1">0,00 €</div>
-          <div class="text-xs text-slate-400 mt-1">Ref. orientativa casilla 28 del 303 (op. interiores corrientes)</div>
+          <div id="statBaseSub" class="text-xs text-slate-400 mt-1">Solo incluidas (op. interiores corrientes con IVA español)</div>
         </div>
         <div class="glass-card rounded-2xl p-5">
-          <div class="text-xs uppercase tracking-wider text-emerald-400 font-semibold">IVA soportado deducible</div>
+          <div class="text-xs uppercase tracking-wider text-emerald-400 font-semibold">IVA soportado · Casilla 29</div>
           <div id="statIVA" class="text-2xl font-extrabold text-emerald-400 mt-1">0,00 €</div>
-          <div class="text-xs text-slate-400 mt-1">Ref. orientativa casilla 29 del 303 (op. interiores corrientes)</div>
+          <div id="statIVASub" class="text-xs text-slate-400 mt-1">Solo incluidas (excluye extranjeras, 0 %, ISP, DUA y dudosas)</div>
         </div>
         <div class="glass-card rounded-2xl p-5">
           <div class="text-xs uppercase tracking-wider text-amber-400 font-semibold">Retenciones de IRPF</div>
@@ -131,8 +131,18 @@
         <div class="glass-card rounded-2xl p-5">
           <div class="text-xs uppercase tracking-wider text-sky-400 font-semibold">Total de las facturas cargadas</div>
           <div id="statTotal" class="text-2xl font-extrabold text-sky-400 mt-1">0,00 €</div>
-          <div class="text-xs text-slate-400 mt-1">IVA incluido</div>
+          <div class="text-xs text-slate-400 mt-1">IVA incluido (todo el lote)</div>
         </div>
+      </div>
+      <p class="text-xs text-slate-400 text-center">
+        Resumen orientativo para revisión; no es un modelo oficial ni asesoramiento fiscal. Las filas marcadas como <strong class="text-amber-300">REVISAR fiscalidad</strong> quedan excluidas de las casillas 28 y 29.
+      </p>
+      <div id="abonosWarningBanner" class="hidden rounded-xl border border-amber-500/50 bg-amber-500/10 px-4 py-3 text-xs sm:text-sm text-amber-200 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <strong class="text-amber-300">⚠ Hay abonos sin restar: los totales pueden estar inflados</strong>
+          <span id="abonosWarningDetail" class="ml-1.5 text-amber-100/90"></span>
+        </div>
+        <span id="abonosWarningAmounts" class="font-mono text-xs font-bold text-amber-300"></span>
       </div>
 
       <!-- Zona de Carga PDF + Demo en 1 Clic -->
@@ -210,17 +220,46 @@
                 <th class="py-3 px-3 text-right">IVA</th>
                 <th class="py-3 px-3 text-right">IRPF</th>
                 <th class="py-3 px-3 text-right">Total (€)</th>
+                <th class="py-3 px-3">Clasificación 303</th>
                 <th class="py-3 px-3">Huella SHA-256</th>
                 <th class="py-3 px-2 text-center"></th>
               </tr>
             </thead>
             <tbody id="invoiceTableBody" class="divide-y divide-slate-800/70">
               <tr>
-                <td colspan="10" class="py-10 text-center text-slate-500">
+                <td colspan="11" class="py-10 text-center text-slate-500">
                   Todavía no hay facturas. Sube tus PDFs o prueba con las tres de ejemplo.
                 </td>
               </tr>
             </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Bloque separado: Facturas marcadas como REVISAR fiscalidad (excluidas de casillas 28 y 29) -->
+      <div id="reviewFiscalSection" class="hidden rounded-2xl border border-amber-500/40 bg-amber-500/5 overflow-hidden">
+        <div class="p-4 sm:px-6 border-b border-amber-500/25 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 id="reviewFiscalTitle" class="font-bold text-amber-300 text-sm sm:text-base">⚠ Facturas marcadas como REVISAR fiscalidad (excluidas de casillas 28 y 29)</h3>
+            <p class="text-xs text-slate-300 mt-0.5">
+              Estas filas no se suman en las casillas 28 ni 29 del resumen orientativo del Modelo 303. También aparecen separadas en la pestaña 3 del Excel. Resumen orientativo para revisión; no es un modelo oficial ni asesoramiento fiscal.
+            </p>
+          </div>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse text-xs sm:text-sm">
+            <thead>
+              <tr class="border-b border-amber-500/20 text-amber-200/80 text-[11px] uppercase bg-slate-900/50">
+                <th class="py-2.5 px-3">Nº Factura</th>
+                <th class="py-2.5 px-3">Proveedor / Emisor</th>
+                <th class="py-2.5 px-3">NIF / VAT</th>
+                <th class="py-2.5 px-3 text-right">Base (€)</th>
+                <th class="py-2.5 px-3 text-right">% IVA</th>
+                <th class="py-2.5 px-3 text-right">Total (€)</th>
+                <th class="py-2.5 px-3">Motivo fiscal</th>
+              </tr>
+            </thead>
+            <tbody id="reviewFiscalBody" class="divide-y divide-amber-500/15"></tbody>
           </table>
         </div>
       </div>
@@ -245,7 +284,7 @@
       <div class="glass-card rounded-2xl p-6 space-y-2">
         <h2 class="text-lg font-bold text-white">3. Descarga el Excel</h2>
         <p class="text-sm text-slate-300 leading-relaxed">
-          Un archivo <code>.xlsx</code> con dos hojas: el libro registro, con una fila por factura y los totales por tipo de IVA, y un resumen con la base y la cuota deducible orientativa del 303 (operaciones interiores corrientes; bienes de inversión e intracomunitarias van aparte) y las retenciones de IRPF (revisar Modelo 111 en profesionales o 115 en alquileres). Del 130 te da los gastos del trimestre, pero ojo: el 130 va acumulado desde el 1 de enero, así que hay que sumarle los trimestres anteriores. Puedes editar cualquier celda y los totales se recalculan.
+          Un archivo <code>.xlsx</code> con tres hojas: el libro registro (con clasificación 303 y motivo fiscal), un resumen orientativo con las casillas 28 y 29 sumando solo las facturas incluidas (operaciones interiores corrientes; extranjeras, 0 %, inversión del sujeto pasivo, DUA, bienes de inversión o dudosas quedan excluidas en una tercera pestaña aparte) y las retenciones de IRPF (revisar Modelo 111 en profesionales o 115 en alquileres). Del 130 te da los gastos del trimestre, pero ojo: el 130 va acumulado desde el 1 de enero, así que hay que sumarle los trimestres anteriores. Puedes editar cualquier celda y los totales se recalculan.
         </p>
       </div>
     </div>
@@ -259,7 +298,7 @@
         </p>
         <ul class="space-y-2.5 text-sm text-slate-300">
           <li>✓ Totales separados por tipo de IVA: 21 %, 10 %, 4 % y 0 %.</li>
-          <li>✓ Dos hojas: el libro registro y un resumen con la base y cuota orientativa del 303 (operaciones interiores corrientes), las retenciones de IRPF (revisar 111 o 115 en alquileres) y el total de gastos del trimestre para el 130.</li>
+          <li>✓ Tres hojas: el libro registro (con clasificación 303 y motivo fiscal), un resumen orientativo con las casillas 28 y 29 sumando solo las facturas incluidas (op. interiores corrientes), las retenciones de IRPF (revisar 111 o 115 en alquileres) y el total de gastos del trimestre para el 130, más una tercera pestaña separada con las facturas marcadas como REVISAR fiscalidad.</li>
           <li>✓ Cuenta contable orientativa en cada gasto (621 a 629), según el tipo: alquiler, reparaciones, asesoría, transporte, seguros, banco, publicidad, suministros u otros servicios. Es una ayuda, no una contabilización: revísala en el Excel.</li>
           <li>✓ Tabla editable: cambias un importe y los totales se actualizan.</li>
           <li>✓ Huella SHA-256 por registro, para control de integridad.</li>
@@ -639,12 +678,25 @@
       }
     }
 
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
     function renderInvoiceTable() {
       const tbody = document.getElementById('invoiceTableBody');
+      const reviewSection = document.getElementById('reviewFiscalSection');
+      const reviewBody = document.getElementById('reviewFiscalBody');
+      const reviewTitle = document.getElementById('reviewFiscalTitle');
+
       if (!extractedInvoices.length) {
         tbody.innerHTML = `
           <tr>
-            <td colspan="10" class="py-10 text-center text-slate-500">
+            <td colspan="11" class="py-10 text-center text-slate-500">
               Todavía no hay facturas. Sube tus PDFs o prueba con las tres de ejemplo.
             </td>
           </tr>`;
@@ -652,33 +704,51 @@
         document.getElementById('statIVA').textContent = '0,00 €';
         document.getElementById('statIRPF').textContent = '0,00 €';
         document.getElementById('statTotal').textContent = '0,00 €';
+        const subBase = document.getElementById('statBaseSub');
+        const subIVA = document.getElementById('statIVASub');
+        if (subBase) subBase.textContent = 'Solo incluidas (op. interiores corrientes con IVA español)';
+        if (subIVA) subIVA.textContent = 'Solo incluidas (excluye extranjeras, 0 %, ISP, DUA y dudosas)';
+        const abonosBanner = document.getElementById('abonosWarningBanner');
+        if (abonosBanner) abonosBanner.classList.add('hidden');
+        if (reviewSection) reviewSection.classList.add('hidden');
+        if (reviewBody) reviewBody.innerHTML = '';
         return;
       }
 
-      tbody.innerHTML = extractedInvoices.map((inv, idx) => `
-        <tr class="hover:bg-slate-900/40 transition">
+      tbody.innerHTML = extractedInvoices.map((inv, idx) => {
+        const isIncluded = inv.incluida_303 === true;
+        const clasifLabel = inv.clasificacion_303 || (isIncluded ? 'Incluida 28/29' : 'REVISAR fiscalidad');
+        const motivoText = inv.motivo_fiscal || '';
+        const badgeCls = isIncluded
+          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+          : 'bg-amber-500/20 text-amber-300 border-amber-500/40';
+        const nifCls = String(inv.nif || '').toUpperCase() === 'REVISAR' || !isIncluded
+          ? 'text-amber-300 border-amber-500/40'
+          : 'text-emerald-400 border-slate-800';
+        return `
+        <tr class="hover:bg-slate-900/40 transition ${isIncluded ? '' : 'bg-amber-500/[0.03]'}">
           <td class="py-2.5 px-3">
-            <input type="date" value="${inv.fecha}" onchange="updateInvoiceField(${idx}, 'fecha', this.value)"
+            <input type="date" value="${escapeHtml(inv.fecha)}" onchange="updateInvoiceField(${idx}, 'fecha', this.value)"
               class="bg-slate-900/80 border border-slate-800 focus:border-emerald-500 rounded px-2 py-1 text-xs text-slate-200 w-[124px]" />
           </td>
           <td class="py-2.5 px-3">
-            <input type="text" value="${inv.num_factura}" onchange="updateInvoiceField(${idx}, 'num_factura', this.value)"
+            <input type="text" value="${escapeHtml(inv.num_factura)}" onchange="updateInvoiceField(${idx}, 'num_factura', this.value)"
               class="bg-slate-900/80 border border-slate-800 focus:border-emerald-500 rounded px-2 py-1 text-xs font-mono text-slate-200 w-[115px]" />
           </td>
           <td class="py-2.5 px-3">
-            <input type="text" value="${inv.nif}" onchange="updateInvoiceField(${idx}, 'nif', this.value)"
-              class="bg-slate-900/80 border border-slate-800 focus:border-emerald-500 rounded px-2 py-1 text-xs font-mono font-bold text-emerald-400 w-[100px]" />
+            <input type="text" value="${escapeHtml(inv.nif)}" onchange="updateInvoiceField(${idx}, 'nif', this.value)"
+              class="bg-slate-900/80 border ${nifCls} focus:border-emerald-500 rounded px-2 py-1 text-xs font-mono font-bold w-[110px]" />
           </td>
           <td class="py-2.5 px-3">
-            <input type="text" value="${inv.proveedor}" onchange="updateInvoiceField(${idx}, 'proveedor', this.value)"
+            <input type="text" value="${escapeHtml(inv.proveedor)}" onchange="updateInvoiceField(${idx}, 'proveedor', this.value)"
               class="bg-slate-900/80 border border-slate-800 focus:border-emerald-500 rounded px-2.5 py-1 text-xs font-semibold text-white w-full min-w-[180px]" />
           </td>
           <td class="py-2.5 px-3 text-right">
-            <input type="number" step="0.01" value="${Number(inv.base_imponible).toFixed(2)}" onchange="updateInvoiceField(${idx}, 'base_imponible', this.value)"
+            <input type="number" step="0.01" value="${Number(inv.base_imponible || 0).toFixed(2)}" onchange="updateInvoiceField(${idx}, 'base_imponible', this.value)"
               class="bg-slate-900/80 border border-slate-800 focus:border-emerald-500 rounded px-2 py-1 text-xs text-right text-white w-[88px]" />
           </td>
           <td class="py-2.5 px-3 text-right whitespace-nowrap">
-            <span class="text-emerald-400 text-xs font-medium">+${Number(inv.cuota_iva).toFixed(2)} €</span>
+            <span class="text-emerald-400 text-xs font-medium">+${Number(inv.cuota_iva || 0).toFixed(2)} €</span>
             <select onchange="updateInvoiceField(${idx}, 'tipo_iva', this.value)"
               class="ml-1 bg-slate-900 border border-slate-800 rounded px-1 py-0.5 text-[11px] text-slate-300">
               <option value="21" ${Number(inv.tipo_iva) === 21 ? 'selected' : ''}>21%</option>
@@ -688,7 +758,7 @@
             </select>
           </td>
           <td class="py-2.5 px-3 text-right whitespace-nowrap">
-            <span class="text-amber-400 text-xs font-medium">-${Number(inv.cuota_irpf).toFixed(2)} €</span>
+            <span class="text-amber-400 text-xs font-medium">-${Number(inv.cuota_irpf || 0).toFixed(2)} €</span>
             <select onchange="updateInvoiceField(${idx}, 'tipo_irpf', this.value)"
               class="ml-1 bg-slate-900 border border-slate-800 rounded px-1 py-0.5 text-[11px] text-slate-300">
               <option value="0" ${Number(inv.tipo_irpf) === 0 ? 'selected' : ''}>0%</option>
@@ -697,36 +767,118 @@
               <option value="19" ${Number(inv.tipo_irpf) === 19 ? 'selected' : ''}>19%</option>
             </select>
           </td>
-          <td class="py-2.5 px-3 text-right font-bold text-white whitespace-nowrap">${Number(inv.total).toFixed(2)} €</td>
-          <td class="py-2.5 px-3 font-mono text-[11px] text-slate-400 whitespace-nowrap" title="${inv.huella_sha256 || ''}">
-            ✓ ${String(inv.huella_sha256 || '').slice(0, 12)}...
+          <td class="py-2.5 px-3 text-right font-bold text-white whitespace-nowrap">${Number(inv.total || 0).toFixed(2)} €</td>
+          <td class="py-2.5 px-3 min-w-[175px]">
+            <span class="inline-block px-2 py-0.5 rounded-md border text-[11px] font-bold ${badgeCls}">${escapeHtml(clasifLabel)}</span>
+            ${motivoText ? `<div class="text-[11px] text-slate-400 mt-0.5 max-w-[220px] truncate" title="${escapeHtml(motivoText)}">${escapeHtml(motivoText)}</div>` : ''}
+          </td>
+          <td class="py-2.5 px-3 font-mono text-[11px] text-slate-400 whitespace-nowrap" title="${escapeHtml(inv.huella_sha256 || '')}">
+            ✓ ${escapeHtml(String(inv.huella_sha256 || '').slice(0, 12))}...
           </td>
           <td class="py-2.5 px-2 text-center">
             <button onclick="removeInvoiceRow(${idx})" title="Eliminar fila" class="text-slate-500 hover:text-rose-400 font-bold text-xs px-1.5 py-0.5 rounded">✕</button>
           </td>
-        </tr>
-      `).join('');
+        </tr>`;
+      }).join('');
 
       updateSummaryStats();
+
+      // Bloque separado para filas REVISAR fiscalidad
+      const excluded = extractedInvoices.filter(inv => inv.incluida_303 !== true);
+      if (reviewSection && reviewBody && reviewTitle) {
+        if (excluded.length > 0) {
+          reviewSection.classList.remove('hidden');
+          reviewTitle.textContent = excluded.length === 1
+            ? '⚠ 1 factura marcada como REVISAR fiscalidad (excluida de casillas 28 y 29)'
+            : `⚠ ${excluded.length} facturas marcadas como REVISAR fiscalidad (excluidas de casillas 28 y 29)`;
+          reviewBody.innerHTML = excluded.map(inv => `
+            <tr class="hover:bg-amber-500/10 transition">
+              <td class="py-2.5 px-3 font-mono text-slate-200">${escapeHtml(inv.num_factura || 'REVISAR')}</td>
+              <td class="py-2.5 px-3 font-semibold text-white">${escapeHtml(inv.proveedor || 'REVISAR')}</td>
+              <td class="py-2.5 px-3 font-mono text-amber-300">${escapeHtml(inv.nif || 'REVISAR')}</td>
+              <td class="py-2.5 px-3 text-right text-slate-200">${Number(inv.base_imponible || 0).toFixed(2).replace('.', ',')} €</td>
+              <td class="py-2.5 px-3 text-right text-slate-300">${Number(inv.tipo_iva || 0)} %</td>
+              <td class="py-2.5 px-3 text-right font-bold text-white">${Number(inv.total || 0).toFixed(2).replace('.', ',')} €</td>
+              <td class="py-2.5 px-3 text-amber-200">${escapeHtml(inv.motivo_fiscal || 'Revisar tratamiento fiscal')}</td>
+            </tr>
+          `).join('');
+        } else {
+          reviewSection.classList.add('hidden');
+          reviewBody.innerHTML = '';
+        }
+      }
     }
 
     function updateSummaryStats() {
-      const sumBase = extractedInvoices.reduce((a, b) => a + Number(b.base_imponible || 0), 0);
-      const sumIVA = extractedInvoices.reduce((a, b) => a + Number(b.cuota_iva || 0), 0);
+      const included = extractedInvoices.filter(inv => inv.incluida_303 === true);
+      const excludedCount = extractedInvoices.length - included.length;
+      const sumBase28 = included.reduce((a, b) => a + Number(b.base_imponible || 0), 0);
+      const sumIVA29 = included.reduce((a, b) => a + Number(b.cuota_iva || 0), 0);
       const sumIRPF = extractedInvoices.reduce((a, b) => a + Number(b.cuota_irpf || 0), 0);
       const sumTotal = extractedInvoices.reduce((a, b) => a + Number(b.total || 0), 0);
 
-      document.getElementById('statBase').textContent = `${sumBase.toFixed(2).replace('.', ',')} €`;
-      document.getElementById('statIVA').textContent = `${sumIVA.toFixed(2).replace('.', ',')} €`;
+      document.getElementById('statBase').textContent = `${sumBase28.toFixed(2).replace('.', ',')} €`;
+      document.getElementById('statIVA').textContent = `${sumIVA29.toFixed(2).replace('.', ',')} €`;
       document.getElementById('statIRPF').textContent = `${sumIRPF.toFixed(2).replace('.', ',')} €`;
       document.getElementById('statTotal').textContent = `${sumTotal.toFixed(2).replace('.', ',')} €`;
+
+      const subBase = document.getElementById('statBaseSub');
+      const subIVA = document.getElementById('statIVASub');
+      if (subBase) {
+        subBase.textContent = `${included.length} de ${extractedInvoices.length} incluidas en casilla 28` + (excludedCount ? ` · ${excludedCount} en REVISAR` : '');
+      }
+      if (subIVA) {
+        subIVA.textContent = `${included.length} de ${extractedInvoices.length} incluidas en casilla 29` + (excludedCount ? ` · ${excludedCount} excluidas` : '');
+      }
+
+      const abonosBanner = document.getElementById('abonosWarningBanner');
+      const abonosDetail = document.getElementById('abonosWarningDetail');
+      const abonosAmounts = document.getElementById('abonosWarningAmounts');
+      if (abonosBanner) {
+        const abonos = extractedInvoices.filter(inv => inv.incluida_303 !== true && inv.es_abono === true);
+        if (abonos.length > 0) {
+          const abBase = abonos.reduce((a, b) => a + Number(b.base_imponible || 0), 0);
+          const abIVA = abonos.reduce((a, b) => a + Number(b.cuota_iva || 0), 0);
+          abonosBanner.classList.remove('hidden');
+          if (abonosDetail) {
+            abonosDetail.textContent = abonos.length === 1
+              ? '(1 abono/rectificativa excluido de casillas 28 y 29)'
+              : `(${abonos.length} abonos/rectificativas excluidos de casillas 28 y 29)`;
+          }
+          if (abonosAmounts) {
+            abonosAmounts.textContent = `Base abonos: ${abBase.toFixed(2).replace('.', ',')} € · IVA abonos: ${abIVA.toFixed(2).replace('.', ',')} €`;
+          }
+        } else {
+          abonosBanner.classList.add('hidden');
+        }
+      }
     }
 
-    function updateInvoiceField(idx, field, rawVal) {
+    async function syncFiscalClassification() {
+      if (!extractedInvoices.length) {
+        renderInvoiceTable();
+        return;
+      }
+      try {
+        const res = await fetch('/api/classify-invoices', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ invoices: extractedInvoices })
+        });
+        const data = await res.json();
+        if (data.ok && Array.isArray(data.invoices)) {
+          extractedInvoices = data.invoices;
+        }
+      } catch (e) {}
+      renderInvoiceTable();
+    }
+
+    async function updateInvoiceField(idx, field, rawVal) {
       const inv = extractedInvoices[idx];
       if (!inv) return;
       if (field === 'base_imponible') {
-        inv.base_imponible = Math.max(0, parseFloat(rawVal) || 0);
+        inv.base_imponible = parseFloat(rawVal) || 0;
       } else if (field === 'tipo_iva' || field === 'tipo_irpf') {
         inv[field] = parseInt(rawVal, 10) || 0;
       } else {
@@ -735,12 +887,12 @@
       inv.cuota_iva = Number((inv.base_imponible * (inv.tipo_iva / 100)).toFixed(2));
       inv.cuota_irpf = Number((inv.base_imponible * (inv.tipo_irpf / 100)).toFixed(2));
       inv.total = Number((inv.base_imponible + inv.cuota_iva - inv.cuota_irpf).toFixed(2));
-      renderInvoiceTable();
+      await syncFiscalClassification();
     }
 
-    function removeInvoiceRow(idx) {
+    async function removeInvoiceRow(idx) {
       extractedInvoices.splice(idx, 1);
-      renderInvoiceTable();
+      await syncFiscalClassification();
     }
 
     function clearInvoices() {
@@ -793,7 +945,7 @@
         }
       }
       renderInvoiceTable();
-      status.innerHTML = `✓ <strong>¡3 facturas de ejemplo analizadas!</strong> Pulsa abajo en <strong>"Descargar Excel Libro Registro (compatible AEAT) (.XLSX · Muestra Gratis)"</strong> para ver las 2 pestañas reales en tu móvil o PC.`;
+      status.innerHTML = `✓ <strong>¡3 facturas de ejemplo analizadas!</strong> Pulsa abajo en <strong>"Descargar Excel Libro Registro (compatible AEAT) (.XLSX · Muestra Gratis)"</strong> para ver las 3 pestañas reales en tu móvil o PC.`;
     }
 
     async function handleFilesSelected(event) {
