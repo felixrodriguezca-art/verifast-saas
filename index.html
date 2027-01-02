@@ -131,7 +131,7 @@
         <div class="glass-card rounded-2xl p-5">
           <div class="text-xs uppercase tracking-wider text-sky-400 font-semibold">Total de las facturas cargadas</div>
           <div id="statTotal" class="text-2xl font-extrabold text-sky-400 mt-1">0,00 €</div>
-          <div class="text-xs text-slate-400 mt-1">IVA incluido (todo el lote)</div>
+          <div id="statTotalSub" class="text-xs text-slate-400 mt-1">IVA incluido (sin sumar abonos en positivo)</div>
         </div>
       </div>
       <p class="text-xs text-slate-400 text-center">
@@ -144,6 +144,8 @@
         </div>
         <span id="abonosWarningAmounts" class="font-mono text-xs font-bold text-amber-300"></span>
       </div>
+      <div id="pairedInfoBanner" class="hidden rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-xs sm:text-sm text-emerald-200"></div>
+      <div id="multiQuarterWarningBanner" class="hidden rounded-xl border border-sky-500/40 bg-sky-500/10 px-4 py-2.5 text-xs sm:text-sm text-sky-200"></div>
 
       <!-- Zona de Carga PDF + Demo en 1 Clic -->
       <div class="glass-card rounded-2xl p-6 sm:p-8 border-2 border-dashed border-slate-700 hover:border-emerald-500/60 transition text-center">
@@ -706,10 +708,19 @@
         document.getElementById('statTotal').textContent = '0,00 €';
         const subBase = document.getElementById('statBaseSub');
         const subIVA = document.getElementById('statIVASub');
+        const subTotal = document.getElementById('statTotalSub');
         if (subBase) subBase.textContent = 'Solo incluidas (op. interiores corrientes con IVA español)';
         if (subIVA) subIVA.textContent = 'Solo incluidas (excluye extranjeras, 0 %, ISP, DUA y dudosas)';
+        if (subTotal) {
+          subTotal.textContent = 'IVA incluido (sin sumar abonos en positivo)';
+          subTotal.className = 'text-xs text-slate-400 mt-1';
+        }
         const abonosBanner = document.getElementById('abonosWarningBanner');
         if (abonosBanner) abonosBanner.classList.add('hidden');
+        const pairedBanner = document.getElementById('pairedInfoBanner');
+        if (pairedBanner) pairedBanner.classList.add('hidden');
+        const mqBanner = document.getElementById('multiQuarterWarningBanner');
+        if (mqBanner) mqBanner.classList.add('hidden');
         if (reviewSection) reviewSection.classList.add('hidden');
         if (reviewBody) reviewBody.innerHTML = '';
         return;
@@ -717,8 +728,10 @@
 
       tbody.innerHTML = extractedInvoices.map((inv, idx) => {
         const isIncluded = inv.incluida_303 === true;
+        const isMixto = inv.es_iva_mixto === true || String(inv.tipo_iva || '').toLowerCase() === 'mixto';
         const clasifLabel = inv.clasificacion_303 || (isIncluded ? 'Incluida 28/29' : 'REVISAR fiscalidad');
         const motivoText = inv.motivo_fiscal || '';
+        const corrRef = inv.factura_corregida_ref || '';
         const badgeCls = isIncluded
           ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
           : 'bg-amber-500/20 text-amber-300 border-amber-500/40';
@@ -734,6 +747,7 @@
           <td class="py-2.5 px-3">
             <input type="text" value="${escapeHtml(inv.num_factura)}" onchange="updateInvoiceField(${idx}, 'num_factura', this.value)"
               class="bg-slate-900/80 border border-slate-800 focus:border-emerald-500 rounded px-2 py-1 text-xs font-mono text-slate-200 w-[115px]" />
+            ${corrRef ? `<div class="text-[10px] text-amber-300/80 mt-0.5 font-mono">Corrige: ${escapeHtml(corrRef)}</div>` : ''}
           </td>
           <td class="py-2.5 px-3">
             <input type="text" value="${escapeHtml(inv.nif)}" onchange="updateInvoiceField(${idx}, 'nif', this.value)"
@@ -750,11 +764,12 @@
           <td class="py-2.5 px-3 text-right whitespace-nowrap">
             <span class="text-emerald-400 text-xs font-medium">+${Number(inv.cuota_iva || 0).toFixed(2)} €</span>
             <select onchange="updateInvoiceField(${idx}, 'tipo_iva', this.value)"
-              class="ml-1 bg-slate-900 border border-slate-800 rounded px-1 py-0.5 text-[11px] text-slate-300">
-              <option value="21" ${Number(inv.tipo_iva) === 21 ? 'selected' : ''}>21%</option>
-              <option value="10" ${Number(inv.tipo_iva) === 10 ? 'selected' : ''}>10%</option>
-              <option value="4" ${Number(inv.tipo_iva) === 4 ? 'selected' : ''}>4%</option>
-              <option value="0" ${Number(inv.tipo_iva) === 0 ? 'selected' : ''}>0%</option>
+              class="ml-1 bg-slate-900 border ${isMixto ? 'border-amber-500/50 text-amber-300' : 'border-slate-800 text-slate-300'} rounded px-1 py-0.5 text-[11px]">
+              ${isMixto ? '<option value="Mixto" selected>Mixto</option>' : ''}
+              <option value="21" ${!isMixto && Number(inv.tipo_iva) === 21 ? 'selected' : ''}>21%</option>
+              <option value="10" ${!isMixto && Number(inv.tipo_iva) === 10 ? 'selected' : ''}>10%</option>
+              <option value="4" ${!isMixto && Number(inv.tipo_iva) === 4 ? 'selected' : ''}>4%</option>
+              <option value="0" ${!isMixto && Number(inv.tipo_iva) === 0 ? 'selected' : ''}>0%</option>
             </select>
           </td>
           <td class="py-2.5 px-3 text-right whitespace-nowrap">
@@ -791,17 +806,21 @@
           reviewTitle.textContent = excluded.length === 1
             ? '⚠ 1 factura marcada como REVISAR fiscalidad (excluida de casillas 28 y 29)'
             : `⚠ ${excluded.length} facturas marcadas como REVISAR fiscalidad (excluidas de casillas 28 y 29)`;
-          reviewBody.innerHTML = excluded.map(inv => `
+          reviewBody.innerHTML = excluded.map(inv => {
+            const isExMixto = inv.es_iva_mixto === true || String(inv.tipo_iva || '').toLowerCase() === 'mixto';
+            const ivaLabel = isExMixto ? 'Mixto' : `${Number(inv.tipo_iva || 0)} %`;
+            const corrRef = inv.factura_corregida_ref ? ` <span class="text-[10px] text-amber-300/80">(corrige ${escapeHtml(inv.factura_corregida_ref)})</span>` : '';
+            return `
             <tr class="hover:bg-amber-500/10 transition">
-              <td class="py-2.5 px-3 font-mono text-slate-200">${escapeHtml(inv.num_factura || 'REVISAR')}</td>
+              <td class="py-2.5 px-3 font-mono text-slate-200">${escapeHtml(inv.num_factura || 'REVISAR')}${corrRef}</td>
               <td class="py-2.5 px-3 font-semibold text-white">${escapeHtml(inv.proveedor || 'REVISAR')}</td>
               <td class="py-2.5 px-3 font-mono text-amber-300">${escapeHtml(inv.nif || 'REVISAR')}</td>
               <td class="py-2.5 px-3 text-right text-slate-200">${Number(inv.base_imponible || 0).toFixed(2).replace('.', ',')} €</td>
-              <td class="py-2.5 px-3 text-right text-slate-300">${Number(inv.tipo_iva || 0)} %</td>
+              <td class="py-2.5 px-3 text-right ${isExMixto ? 'text-amber-300 font-semibold' : 'text-slate-300'}">${ivaLabel}</td>
               <td class="py-2.5 px-3 text-right font-bold text-white">${Number(inv.total || 0).toFixed(2).replace('.', ',')} €</td>
               <td class="py-2.5 px-3 text-amber-200">${escapeHtml(inv.motivo_fiscal || 'Revisar tratamiento fiscal')}</td>
-            </tr>
-          `).join('');
+            </tr>`;
+          }).join('');
         } else {
           reviewSection.classList.add('hidden');
           reviewBody.innerHTML = '';
@@ -809,21 +828,51 @@
       }
     }
 
+    function isUnsignedPositiveAbono(inv) {
+      if (!inv || inv.es_abono !== true) return false;
+      if (inv.emparejada_neto_cero === true || inv.emparejada_negativa === true) return false;
+      const b = Number(inv.base_imponible || 0);
+      const i = Number(inv.cuota_iva || 0);
+      const t = Number(inv.total || 0);
+      return b >= 0 && i >= 0 && t >= 0 && String(inv.motivo_fiscal || '').toLowerCase().includes('sin signo negativo');
+    }
+
+    function quarterFromDateIso(dateStr) {
+      const parts = String(dateStr || '').replace(/\//g, '-').split('-');
+      if (parts.length !== 3) return '';
+      const month = parseInt(parts[1], 10);
+      const year = parts[0].length === 4 ? parts[0] : parts[2];
+      if (!month || month < 1 || month > 12 || !/^\d{4}$/.test(year)) return '';
+      return `${Math.floor((month - 1) / 3) + 1}T ${year}`;
+    }
+
     function updateSummaryStats() {
       const included = extractedInvoices.filter(inv => inv.incluida_303 === true);
       const excludedCount = extractedInvoices.length - included.length;
       const sumBase28 = included.reduce((a, b) => a + Number(b.base_imponible || 0), 0);
       const sumIVA29 = included.reduce((a, b) => a + Number(b.cuota_iva || 0), 0);
-      const sumIRPF = extractedInvoices.reduce((a, b) => a + Number(b.cuota_irpf || 0), 0);
-      const sumTotal = extractedInvoices.reduce((a, b) => a + Number(b.total || 0), 0);
+
+      // Excluir pares "Emparejado neto 0" y abonos sin signo no emparejados (sin doble resta; abonos negativos ya restan)
+      const safeForTotals = extractedInvoices.filter(inv => inv.emparejada_neto_cero !== true && !isUnsignedPositiveAbono(inv));
+      const unsignedAbonos = extractedInvoices.filter(inv => isUnsignedPositiveAbono(inv));
+      const unpairedAbonos = extractedInvoices.filter(
+        inv => inv.incluida_303 !== true && inv.es_abono === true && inv.emparejada_neto_cero !== true && inv.emparejada_negativa !== true
+      );
+      const pairedAbonos = extractedInvoices.filter(
+        inv => inv.es_abono === true && (inv.emparejada_neto_cero === true || inv.emparejada_negativa === true)
+      );
+      const sumIRPF = safeForTotals.reduce((a, b) => a + Number(b.cuota_irpf || 0), 0);
+      const sumTotalSafe = safeForTotals.reduce((a, b) => a + Number(b.total || 0), 0);
+      const unsignedTotal = unsignedAbonos.reduce((a, b) => a + Math.abs(Number(b.total || 0)), 0);
 
       document.getElementById('statBase').textContent = `${sumBase28.toFixed(2).replace('.', ',')} €`;
       document.getElementById('statIVA').textContent = `${sumIVA29.toFixed(2).replace('.', ',')} €`;
       document.getElementById('statIRPF').textContent = `${sumIRPF.toFixed(2).replace('.', ',')} €`;
-      document.getElementById('statTotal').textContent = `${sumTotal.toFixed(2).replace('.', ',')} €`;
+      document.getElementById('statTotal').textContent = `${sumTotalSafe.toFixed(2).replace('.', ',')} €`;
 
       const subBase = document.getElementById('statBaseSub');
       const subIVA = document.getElementById('statIVASub');
+      const subTotal = document.getElementById('statTotalSub');
       if (subBase) {
         subBase.textContent = `${included.length} de ${extractedInvoices.length} incluidas en casilla 28` + (excludedCount ? ` · ${excludedCount} en REVISAR` : '');
       }
@@ -831,22 +880,42 @@
         subIVA.textContent = `${included.length} de ${extractedInvoices.length} incluidas en casilla 29` + (excludedCount ? ` · ${excludedCount} excluidas` : '');
       }
 
+      const pairedLabel = pairedAbonos.length === 1
+        ? '1 abono emparejado con su factura (neto 0,00 €)'
+        : `${pairedAbonos.length} abonos emparejados con sus facturas (neto 0,00 €)`;
+
+      if (subTotal) {
+        if (unsignedAbonos.length > 0 && pairedAbonos.length > 0) {
+          subTotal.textContent = `✓ ${pairedLabel} · ⚠ Excluye ${unsignedAbonos.length} abono(s) sin signo (${unsignedTotal.toFixed(2).replace('.', ',')} €)`;
+          subTotal.className = 'text-xs text-amber-300 font-semibold mt-1';
+        } else if (unsignedAbonos.length > 0) {
+          subTotal.textContent = `⚠ Excluye ${unsignedAbonos.length} abono(s) sin signo (${unsignedTotal.toFixed(2).replace('.', ',')} € pendientes de descontar)`;
+          subTotal.className = 'text-xs text-amber-300 font-semibold mt-1';
+        } else if (pairedAbonos.length > 0) {
+          subTotal.textContent = `✓ ${pairedLabel}`;
+          subTotal.className = 'text-xs text-emerald-300 font-semibold mt-1';
+        } else if (unpairedAbonos.length > 0) {
+          subTotal.textContent = `IVA incluido · resta ${unpairedAbonos.length} abono(s) negativo(s) en el total neto`;
+          subTotal.className = 'text-xs text-amber-200 mt-1';
+        } else {
+          subTotal.textContent = 'IVA incluido (sin sumar abonos en positivo)';
+          subTotal.className = 'text-xs text-slate-400 mt-1';
+        }
+      }
+
       const abonosBanner = document.getElementById('abonosWarningBanner');
       const abonosDetail = document.getElementById('abonosWarningDetail');
       const abonosAmounts = document.getElementById('abonosWarningAmounts');
       if (abonosBanner) {
-        const abonos = extractedInvoices.filter(inv => inv.incluida_303 !== true && inv.es_abono === true);
-        if (abonos.length > 0) {
-          const abBaseAbs = abonos.reduce((a, b) => a + Math.abs(Number(b.base_imponible || 0)), 0);
-          const abIVAAbs = abonos.reduce((a, b) => a + Math.abs(Number(b.cuota_iva || 0)), 0);
-          const unsignedCount = abonos.filter(
-            inv => Number(inv.base_imponible || 0) >= 0 && Number(inv.cuota_iva || 0) >= 0 && Number(inv.total || 0) >= 0
-          ).length;
+        if (unpairedAbonos.length > 0) {
+          const abBaseAbs = unpairedAbonos.reduce((a, b) => a + Math.abs(Number(b.base_imponible || 0)), 0);
+          const abIVAAbs = unpairedAbonos.reduce((a, b) => a + Math.abs(Number(b.cuota_iva || 0)), 0);
+          const unsignedCount = unsignedAbonos.length;
           abonosBanner.classList.remove('hidden');
           if (abonosDetail) {
-            const baseLabel = abonos.length === 1
+            const baseLabel = unpairedAbonos.length === 1
               ? '1 abono/rectificativa excluido'
-              : `${abonos.length} abonos/rectificativas excluidos`;
+              : `${unpairedAbonos.length} abonos/rectificativas excluidos`;
             const unsLabel = unsignedCount > 0 ? ` · ${unsignedCount} sin signo negativo` : '';
             abonosDetail.textContent = `(${baseLabel}${unsLabel})`;
           }
@@ -855,6 +924,27 @@
           }
         } else {
           abonosBanner.classList.add('hidden');
+        }
+      }
+
+      const pairedBanner = document.getElementById('pairedInfoBanner');
+      if (pairedBanner) {
+        if (pairedAbonos.length > 0) {
+          pairedBanner.classList.remove('hidden');
+          pairedBanner.innerHTML = `<strong>✓ ${escapeHtml(pairedLabel)}:</strong> se mantienen visibles los importes originales por trazabilidad, pero no inflan el Modelo 130 ni el total del lote.`;
+        } else {
+          pairedBanner.classList.add('hidden');
+        }
+      }
+
+      const mqBanner = document.getElementById('multiQuarterWarningBanner');
+      if (mqBanner) {
+        const qSet = Array.from(new Set(extractedInvoices.map(x => quarterFromDateIso(x.fecha)).filter(Boolean))).sort();
+        if (qSet.length > 1) {
+          mqBanner.classList.remove('hidden');
+          mqBanner.innerHTML = `<strong>⚠ Lote con varios trimestres mezclados (${escapeHtml(qSet.join(', '))}):</strong> separa las facturas por trimestre antes de trasladarlas al Modelo 303 o 130.`;
+        } else {
+          mqBanner.classList.add('hidden');
         }
       }
     }
@@ -882,16 +972,35 @@
     async function updateInvoiceField(idx, field, rawVal) {
       const inv = extractedInvoices[idx];
       if (!inv) return;
+      const wasMixto = inv.es_iva_mixto === true || String(inv.tipo_iva || '').toLowerCase() === 'mixto';
+
       if (field === 'base_imponible') {
         inv.base_imponible = parseFloat(rawVal) || 0;
-      } else if (field === 'tipo_iva' || field === 'tipo_irpf') {
-        inv[field] = parseInt(rawVal, 10) || 0;
+      } else if (field === 'tipo_iva') {
+        if (String(rawVal).toLowerCase() === 'mixto') {
+          inv.es_iva_mixto = true;
+          inv.tipo_iva = 'Mixto';
+        } else {
+          // Solo sobrescribir la cuota de IVA si el usuario elige explícitamente un tipo numérico
+          inv.es_iva_mixto = false;
+          inv.tipo_iva = parseInt(rawVal, 10) || 0;
+          inv.cuota_iva = Number((inv.base_imponible * (inv.tipo_iva / 100)).toFixed(2));
+        }
+      } else if (field === 'tipo_irpf') {
+        inv.tipo_irpf = parseInt(rawVal, 10) || 0;
       } else {
         inv[field] = String(rawVal).trim();
       }
-      inv.cuota_iva = Number((inv.base_imponible * (inv.tipo_iva / 100)).toFixed(2));
-      inv.cuota_irpf = Number((inv.base_imponible * (inv.tipo_irpf / 100)).toFixed(2));
-      inv.total = Number((inv.base_imponible + inv.cuota_iva - inv.cuota_irpf).toFixed(2));
+
+      // En filas Mixto NO borrar ni poner a 0 la cuota_iva existente al editar otros campos (fecha, proveedor, nº, base, IRPF)
+      const isNowMixto = inv.es_iva_mixto === true || String(inv.tipo_iva || '').toLowerCase() === 'mixto';
+      if (!isNowMixto && field !== 'tipo_iva' && !wasMixto) {
+        inv.cuota_iva = Number((inv.base_imponible * (Number(inv.tipo_iva || 0) / 100)).toFixed(2));
+      } else if (!isNowMixto && field === 'base_imponible') {
+        inv.cuota_iva = Number((inv.base_imponible * (Number(inv.tipo_iva || 0) / 100)).toFixed(2));
+      }
+      inv.cuota_irpf = Number((inv.base_imponible * (Number(inv.tipo_irpf || 0) / 100)).toFixed(2));
+      inv.total = Number((Number(inv.base_imponible || 0) + Number(inv.cuota_iva || 0) - Number(inv.cuota_irpf || 0)).toFixed(2));
       await syncFiscalClassification();
     }
 
@@ -949,7 +1058,7 @@
           extractedInvoices.push(data.invoice);
         }
       }
-      renderInvoiceTable();
+      await syncFiscalClassification();
       status.innerHTML = `✓ <strong>¡3 facturas de ejemplo analizadas!</strong> Pulsa abajo en <strong>"Descargar Excel Libro Registro (compatible AEAT) (.XLSX · Muestra Gratis)"</strong> para ver las 3 pestañas reales en tu móvil o PC.`;
     }
 
@@ -1026,6 +1135,9 @@
         }
       }
       event.target.value = '';
+      if (extractedInvoices.length > 0) {
+        await syncFiscalClassification();
+      }
       if (nonPdfFound && okCount === 0 && unreadableCount === files.length) {
         status.textContent = 'De momento trabajamos con PDF.';
       } else if (okCount > 0 || unreadableCount > 0) {

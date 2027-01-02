@@ -9,6 +9,8 @@ try:
         ARITHMETIC_TOLERANCE_EUR,
         CREDIT_NOTE_REASON_TAG,
         CREDIT_NOTE_WARNING_TEXT,
+        PAIRED_NEG_ALREADY_NETTED_TAG,
+        PAIRED_NET_ZERO_TAG,
         STATUS_INCLUDED,
         STATUS_REVIEW,
         summarize_invoices_303,
@@ -18,6 +20,8 @@ except ImportError:
         ARITHMETIC_TOLERANCE_EUR,
         CREDIT_NOTE_REASON_TAG,
         CREDIT_NOTE_WARNING_TEXT,
+        PAIRED_NEG_ALREADY_NETTED_TAG,
+        PAIRED_NET_ZERO_TAG,
         STATUS_INCLUDED,
         STATUS_REVIEW,
         summarize_invoices_303,
@@ -227,7 +231,8 @@ def build_aeat_xlsx(invoices: list, is_free_sample: bool = False) -> bytes:
         r = start_data_row + i
         fecha_raw = str(inv.get("fecha", ""))
         b_inv = float(inv.get("base_imponible", 0.0) or 0.0)
-        t_iva_inv = int(round(float(inv.get("tipo_iva", 0) or 0)))
+        is_mixto = bool(inv.get("es_iva_mixto")) or str(inv.get("tipo_iva", "")).strip().lower() == "mixto"
+        t_iva_inv = 0 if is_mixto else int(round(float(inv.get("tipo_iva", 0) or 0)))
         c_iva_inv = float(inv.get("cuota_iva", 0.0) or 0.0)
         t_irpf_inv = int(round(float(inv.get("tipo_irpf", 0) or 0)))
         c_irpf_inv = float(inv.get("cuota_irpf", 0.0) or 0.0)
@@ -235,7 +240,7 @@ def build_aeat_xlsx(invoices: list, is_free_sample: bool = False) -> bytes:
         clasif = str(inv.get("clasificacion_303", STATUS_REVIEW))
         motivo = str(inv.get("motivo_fiscal", ""))
 
-        iva_matches = abs(round(b_inv * (t_iva_inv / 100.0), 2) - c_iva_inv) <= ARITHMETIC_TOLERANCE_EUR
+        iva_matches = (not is_mixto) and (abs(round(b_inv * (t_iva_inv / 100.0), 2) - c_iva_inv) <= ARITHMETIC_TOLERANCE_EUR)
         irpf_matches = abs(round(b_inv * (t_irpf_inv / 100.0), 2) - c_irpf_inv) <= ARITHMETIC_TOLERANCE_EUR
         tot_matches = abs(round(b_inv + c_iva_inv - c_irpf_inv, 2) - tot_inv) <= ARITHMETIC_TOLERANCE_EUR
 
@@ -248,11 +253,15 @@ def build_aeat_xlsx(invoices: list, is_free_sample: bool = False) -> bytes:
         row_xml += cell_str(r, 6, inv.get("proveedor", ""), style=4)
         row_xml += cell_str(r, 7, _resolve_invoice_concept(inv), style=4)
         row_xml += cell_num(r, 8, b_inv, style=6)
-        row_xml += cell_int(r, 9, t_iva_inv, style=7)
-        if iva_matches:
-            row_xml += cell_formula(r, 10, f"ROUND(H{r}*I{r}/100,2)", c_iva_inv, style=6)
-        else:
+        if is_mixto:
+            row_xml += cell_str(r, 9, "Mixto", style=10)
             row_xml += cell_num(r, 10, c_iva_inv, style=6)
+        else:
+            row_xml += cell_int(r, 9, t_iva_inv, style=7)
+            if iva_matches:
+                row_xml += cell_formula(r, 10, f"ROUND(H{r}*I{r}/100,2)", c_iva_inv, style=6)
+            else:
+                row_xml += cell_num(r, 10, c_iva_inv, style=6)
         row_xml += cell_int(r, 11, t_irpf_inv, style=7)
         if irpf_matches:
             row_xml += cell_formula(r, 12, f"ROUND(H{r}*K{r}/100,2)", c_irpf_inv, style=6)
@@ -278,25 +287,65 @@ def build_aeat_xlsx(invoices: list, is_free_sample: bool = False) -> bytes:
         empty_xml += cell_num(start_data_row, 12, 0.0, style=6)
         empty_xml += cell_num(start_data_row, 13, 0.0, style=6)
         empty_xml += cell_str(start_data_row, 14, STATUS_REVIEW, style=10)
-        empty_xml += cell_str(start_data_row, 15, "", style=4)
+        empty_xml += cell_str(start_data_row, 15, "-", style=4)
         empty_xml += "</row>"
         sheet1_rows.append(empty_xml)
 
     end_data_row = max(start_data_row, start_data_row + len(work_invoices) - 1)
     tot_row = end_data_row + 1
 
+    # Fórmulas seguras sin doble resta: excluyen pares "*Emparejado neto 0*" y abonos sin signo (>0) NO emparejados
+    paired_crit = f"*{PAIRED_NET_ZERO_TAG}*"
+    not_paired_crit = f"<>*{PAIRED_NET_ZERO_TAG}*"
+    f_tot_h = (
+        f'SUM(H{start_data_row}:H{end_data_row})'
+        f'-SUMIFS(H{start_data_row}:H{end_data_row},O{start_data_row}:O{end_data_row},"{paired_crit}")'
+        f'-SUMIFS(H{start_data_row}:H{end_data_row},O{start_data_row}:O{end_data_row},"*sin signo negativo*",O{start_data_row}:O{end_data_row},"{not_paired_crit}",H{start_data_row}:H{end_data_row},">0")'
+    )
+    f_tot_j = (
+        f'SUM(J{start_data_row}:J{end_data_row})'
+        f'-SUMIFS(J{start_data_row}:J{end_data_row},O{start_data_row}:O{end_data_row},"{paired_crit}")'
+        f'-SUMIFS(J{start_data_row}:J{end_data_row},O{start_data_row}:O{end_data_row},"*sin signo negativo*",O{start_data_row}:O{end_data_row},"{not_paired_crit}",J{start_data_row}:J{end_data_row},">0")'
+    )
+    f_tot_l = (
+        f'SUM(L{start_data_row}:L{end_data_row})'
+        f'-SUMIFS(L{start_data_row}:L{end_data_row},O{start_data_row}:O{end_data_row},"{paired_crit}")'
+        f'-SUMIFS(L{start_data_row}:L{end_data_row},O{start_data_row}:O{end_data_row},"*sin signo negativo*",O{start_data_row}:O{end_data_row},"{not_paired_crit}",L{start_data_row}:L{end_data_row},">0")'
+    )
+    f_tot_m = (
+        f'SUM(M{start_data_row}:M{end_data_row})'
+        f'-SUMIFS(M{start_data_row}:M{end_data_row},O{start_data_row}:O{end_data_row},"{paired_crit}")'
+        f'-SUMIFS(M{start_data_row}:M{end_data_row},O{start_data_row}:O{end_data_row},"*sin signo negativo*",O{start_data_row}:O{end_data_row},"{not_paired_crit}",M{start_data_row}:M{end_data_row},">0")'
+    )
+
+    has_uns_s1 = summary["abonos_positive_count"] > 0
+    has_paired = summary["paired_count"] > 0
+    s1_tot_label = (
+        "TOTALES NETOS DEL LOTE (SIN ABONOS EN POSITIVO):"
+        if (has_uns_s1 or has_paired)
+        else "TOTALES DEL LOTE (INCLUIDAS + REVISAR):"
+    )
+    s1_note_parts = []
+    if has_paired:
+        s1_note_parts.append(f"✓ {summary['paired_note']}")
+    if has_uns_s1:
+        s1_note_parts.append(
+            f"⚠ Excluye {summary['abonos_positive_count']} abono(s) sin signo negativo ({summary['abonos_positive_total']:.2f} € pendientes de descontar)"
+        )
+    s1_tot_note = " · ".join(s1_note_parts) if s1_note_parts else "Ver pestañas 2 y 3"
+
     tot_xml = f'<row r="{tot_row}" ht="24" customHeight="1">'
     for c in range(1, 7):
         tot_xml += cell_str(tot_row, c, "", style=8)
-    tot_xml += cell_str(tot_row, 7, "TOTALES DEL LOTE (INCLUIDAS + REVISAR):", style=8)
-    tot_xml += cell_formula(tot_row, 8, f"SUM(H{start_data_row}:H{end_data_row})", total_base, style=9)
+    tot_xml += cell_str(tot_row, 7, s1_tot_label, style=8)
+    tot_xml += cell_formula(tot_row, 8, f_tot_h, total_base, style=9)
     tot_xml += cell_str(tot_row, 9, "", style=8)
-    tot_xml += cell_formula(tot_row, 10, f"SUM(J{start_data_row}:J{end_data_row})", total_iva, style=9)
+    tot_xml += cell_formula(tot_row, 10, f_tot_j, total_iva, style=9)
     tot_xml += cell_str(tot_row, 11, "", style=8)
-    tot_xml += cell_formula(tot_row, 12, f"SUM(L{start_data_row}:L{end_data_row})", total_irpf, style=9)
-    tot_xml += cell_formula(tot_row, 13, f"SUM(M{start_data_row}:M{end_data_row})", total_gross, style=9)
+    tot_xml += cell_formula(tot_row, 12, f_tot_l, total_irpf, style=9)
+    tot_xml += cell_formula(tot_row, 13, f_tot_m, total_gross, style=9)
     tot_xml += cell_str(tot_row, 14, f"{summary['included_count']} incl. / {summary['excluded_count']} revisar", style=8)
-    tot_xml += cell_str(tot_row, 15, "Ver pestañas 2 y 3", style=8)
+    tot_xml += cell_str(tot_row, 15, s1_tot_note, style=11 if has_uns_s1 else 8)
     tot_xml += cell_str(tot_row, 16, f"{len(work_invoices)} facturas en lote", style=8)
     tot_xml += "</row>"
     sheet1_rows.append(tot_xml)
@@ -397,17 +446,23 @@ def build_aeat_xlsx(invoices: list, is_free_sample: bool = False) -> bytes:
             + "</row>"
         )
 
-    # Fila 8: Facturas excluidas de casillas 28 y 29 (NO se suman en la fila 9)
+    # Fila 8: Facturas excluidas de casillas 28 y 29 (NO se suman en la fila 9; sin doble resta y neteando pares Emparejado neto 0)
     f_excl_cnt = f'COUNTIFS({rng_n},"{STATUS_REVIEW}")'
-    f_excl_base = f'SUMIFS({rng_h},{rng_n},"{STATUS_REVIEW}")'
-    f_excl_iva = f'SUMIFS({rng_j},{rng_n},"{STATUS_REVIEW}")'
+    f_excl_base = (
+        f'SUMIFS({rng_h},{rng_n},"{STATUS_REVIEW}",{rng_o},"{not_paired_crit}")'
+        f'-SUMIFS({rng_h},{rng_n},"{STATUS_REVIEW}",{rng_o},"*sin signo negativo*",{rng_o},"{not_paired_crit}",{rng_h},">0")'
+    )
+    f_excl_iva = (
+        f'SUMIFS({rng_j},{rng_n},"{STATUS_REVIEW}",{rng_o},"{not_paired_crit}")'
+        f'-SUMIFS({rng_j},{rng_n},"{STATUS_REVIEW}",{rng_o},"*sin signo negativo*",{rng_o},"{not_paired_crit}",{rng_j},">0")'
+    )
     s2.append(
         '<row r="8" ht="22" customHeight="1">'
         + cell_str(8, 1, STATUS_REVIEW, style=10)
         + cell_str(8, 2, "Excluidas de casillas 28 y 29 (extranjeras, 0%/exentas, ISP, DUA, abonos, multi-IVA, inversión o dudosas)", style=11)
         + cell_formula_int(8, 3, f_excl_cnt, summary["excluded_count"], style=14)
-        + cell_formula(8, 4, f_excl_base, summary["excluded_base"], style=6)
-        + cell_formula(8, 5, f_excl_iva, summary["excluded_iva"], style=6)
+        + cell_formula(8, 4, f_excl_base, summary["excluded_base_safe"], style=6)
+        + cell_formula(8, 5, f_excl_iva, summary["excluded_iva_safe"], style=6)
         + "</row>"
     )
 
@@ -425,23 +480,36 @@ def build_aeat_xlsx(invoices: list, is_free_sample: bool = False) -> bytes:
         + "</row>"
     )
 
-    # Fila 10: Aviso dinámico de abonos / rectificativas excluidos en VALOR ABSOLUTO (sin neteo, sin CSE y sin TEXT())
+    # Fila 10: Aviso dinámico de abonos / rectificativas NO emparejados en VALOR ABSOLUTO (sin neteo, sin CSE y sin TEXT())
     abono_crit = f'*{CREDIT_NOTE_REASON_TAG}*'
-    f_abono_cnt = f'COUNTIFS({rng_n},"{STATUS_REVIEW}",{rng_o},"{abono_crit}")'
-    f_abono_msg = f'IF({f_abono_cnt}>0,"{CREDIT_NOTE_WARNING_TEXT}","Sin abonos ni rectificativas excluidos")'
+    f_abono_cnt = f'COUNTIFS({rng_n},"{STATUS_REVIEW}",{rng_o},"{abono_crit}",{rng_o},"{not_paired_crit}")'
+    f_paired_rows_cnt = f'COUNTIFS({rng_o},"{paired_crit}")'
+    f_abono_msg = (
+        f'IF({f_abono_cnt}>0,"{CREDIT_NOTE_WARNING_TEXT}",'
+        f'IF({f_paired_rows_cnt}=2,"1 abono emparejado con su factura (neto 0,00 €)",'
+        f'IF({f_paired_rows_cnt}>2,"Abonos emparejados con sus facturas (neto 0,00 €)",'
+        f'"Sin abonos ni rectificativas excluidos")))'
+    )
     f_abono_base_abs = (
-        f'-SUMIFS({rng_h},{rng_n},"{STATUS_REVIEW}",{rng_o},"{abono_crit}",{rng_h},"<0")'
-        f'+SUMIFS({rng_h},{rng_n},"{STATUS_REVIEW}",{rng_o},"{abono_crit}",{rng_h},">=0")'
+        f'-SUMIFS({rng_h},{rng_n},"{STATUS_REVIEW}",{rng_o},"{abono_crit}",{rng_o},"{not_paired_crit}",{rng_h},"<0")'
+        f'+SUMIFS({rng_h},{rng_n},"{STATUS_REVIEW}",{rng_o},"{abono_crit}",{rng_o},"{not_paired_crit}",{rng_h},">=0")'
     )
     f_abono_iva_abs = (
-        f'-SUMIFS({rng_j},{rng_n},"{STATUS_REVIEW}",{rng_o},"{abono_crit}",{rng_j},"<0")'
-        f'+SUMIFS({rng_j},{rng_n},"{STATUS_REVIEW}",{rng_o},"{abono_crit}",{rng_j},">=0")'
+        f'-SUMIFS({rng_j},{rng_n},"{STATUS_REVIEW}",{rng_o},"{abono_crit}",{rng_o},"{not_paired_crit}",{rng_j},"<0")'
+        f'+SUMIFS({rng_j},{rng_n},"{STATUS_REVIEW}",{rng_o},"{abono_crit}",{rng_o},"{not_paired_crit}",{rng_j},">=0")'
     )
     has_abonos = summary["abonos_count"] > 0
-    abono_cached_msg = CREDIT_NOTE_WARNING_TEXT if has_abonos else "Sin abonos ni rectificativas excluidos"
+    if has_abonos:
+        abono_cached_msg = CREDIT_NOTE_WARNING_TEXT
+    elif summary["paired_unsigned_count"] == 1:
+        abono_cached_msg = "1 abono emparejado con su factura (neto 0,00 €)"
+    elif summary["paired_unsigned_count"] > 1:
+        abono_cached_msg = "Abonos emparejados con sus facturas (neto 0,00 €)"
+    else:
+        abono_cached_msg = "Sin abonos ni rectificativas excluidos"
     s2.append(
         '<row r="10" ht="24" customHeight="1">'
-        + cell_str(10, 1, "ABONOS EXCLUIDOS (|valor abs.|)", style=10 if has_abonos else 5)
+        + cell_str(10, 1, "ABONOS EXCLUIDOS (|valor abs.|)", style=10 if has_abonos else (12 if summary["paired_unsigned_count"] > 0 else 5))
         + cell_formula_str(10, 2, f_abono_msg, abono_cached_msg, style=11 if has_abonos else 4)
         + cell_formula_int(10, 3, f_abono_cnt, summary["abonos_count"], style=13)
         + cell_formula(10, 4, f_abono_base_abs, summary["abonos_base"], style=6)
@@ -449,36 +517,74 @@ def build_aeat_xlsx(invoices: list, is_free_sample: bool = False) -> bytes:
         + "</row>"
     )
 
-    # Fila 11: Conteo e importe aparte de abonos/rectificativas sin signo negativo (detectados por texto en positivo)
+    # Fila 11: Conteo e importe aparte de abonos/rectificativas sin signo negativo NO emparejados
     unsigned_crit = "*sin signo negativo*"
-    f_uns_cnt = f'COUNTIFS({rng_n},"{STATUS_REVIEW}",{rng_o},"{unsigned_crit}")'
-    f_uns_base = f'SUMIFS({rng_h},{rng_n},"{STATUS_REVIEW}",{rng_o},"{unsigned_crit}")'
-    f_uns_iva = f'SUMIFS({rng_j},{rng_n},"{STATUS_REVIEW}",{rng_o},"{unsigned_crit}")'
+    f_uns_cnt = f'COUNTIFS({rng_n},"{STATUS_REVIEW}",{rng_o},"{unsigned_crit}",{rng_o},"{not_paired_crit}")'
+    f_uns_base = f'SUMIFS({rng_h},{rng_n},"{STATUS_REVIEW}",{rng_o},"{unsigned_crit}",{rng_o},"{not_paired_crit}",{rng_h},">0")'
+    f_uns_iva = f'SUMIFS({rng_j},{rng_n},"{STATUS_REVIEW}",{rng_o},"{unsigned_crit}",{rng_o},"{not_paired_crit}",{rng_j},">0")'
     has_uns = summary["abonos_positive_count"] > 0
     s2.append(
         '<row r="11" ht="22" customHeight="1">'
         + cell_str(11, 1, "Abonos sin signo negativo", style=10 if has_uns else 5)
-        + cell_str(11, 2, "Abonos/rectificativas en positivo (revisar signo; sumados en valor absoluto en fila 10)", style=11 if has_uns else 4)
+        + cell_str(11, 2, "Abonos/rectificativas en positivo SIN emparejar (revisar signo; sumados en valor absoluto en fila 10)", style=11 if has_uns else 4)
         + cell_formula_int(11, 3, f_uns_cnt, summary["abonos_positive_count"], style=15)
         + cell_formula(11, 4, f_uns_base, summary["abonos_positive_base"], style=6)
         + cell_formula(11, 5, f_uns_iva, summary["abonos_positive_iva"], style=6)
         + "</row>"
     )
 
-    # Fila 12: Modelo 130 IRPF: solo suma de base de gastos del trimestre (SIN aplicar 20% aislado)
+    # Fila 12: Modelo 130 IRPF — excluye pares Emparejado neto 0 y abonos sin signo (>0) NO emparejados (sin doble resta)
+    f_m130_base = (
+        f'SUM({rng_h})'
+        f'-SUMIFS({rng_h},{rng_o},"{paired_crit}")'
+        f'-SUMIFS({rng_h},{rng_o},"{unsigned_crit}",{rng_o},"{not_paired_crit}",{rng_h},">0")'
+    )
+    f_m130_alert = (
+        f'IF(COUNTIFS({rng_o},"{unsigned_crit}",{rng_o},"{not_paired_crit}")>0,'
+        f'"⚠ Abonos sin signo excluidos (pendientes de descontar)",'
+        f'IF({f_paired_rows_cnt}=2,"1 abono emparejado con su factura (neto 0,00 €)",'
+        f'IF({f_paired_rows_cnt}>2,"Abonos emparejados con sus facturas (neto 0,00 €)",'
+        f'IF(COUNTIFS({rng_o},"*{PAIRED_NEG_ALREADY_NETTED_TAG}*")>0,"Abono emparejado ya restado por signo negativo (neto 0,00 €)",'
+        f'IF(COUNTIFS({rng_o},"{abono_crit}",{rng_o},"{not_paired_crit}")>0,'
+        f'"Incluye abonos negativos restados · Ver nota 130","Ver nota 130")))))'
+    )
+    if summary["abonos_positive_count"] > 0:
+        m130_alert_cached = "⚠ Abonos sin signo excluidos (pendientes de descontar)"
+    elif summary["paired_unsigned_count"] == 1:
+        m130_alert_cached = "1 abono emparejado con su factura (neto 0,00 €)"
+    elif summary["paired_unsigned_count"] > 1:
+        m130_alert_cached = "Abonos emparejados con sus facturas (neto 0,00 €)"
+    elif summary["paired_negative_count"] > 0:
+        m130_alert_cached = "Abono emparejado ya restado por signo negativo (neto 0,00 €)"
+    elif summary["abonos_count"] > 0:
+        m130_alert_cached = "Incluye abonos negativos restados · Ver nota 130"
+    else:
+        m130_alert_cached = "Ver nota 130"
+
     s2.append(
-        '<row r="12" ht="24" customHeight="1">'
+        '<row r="12" ht="26" customHeight="1">'
         + cell_str(12, 1, "MODELO 130 (IRPF)", style=8)
-        + cell_str(12, 2, "Base de gastos del trimestre (para trasladar al Modelo 130)", style=8)
-        + cell_str(12, 3, "Gastos trimestre", style=8)
-        + cell_formula(12, 4, f"{s1_ref}!H{tot_row}", total_base, style=9)
-        + cell_str(12, 5, "Ver nota 130", style=8)
+        + cell_str(12, 2, "Base de gastos del trimestre (para trasladar al Modelo 130) — sin abonos en positivo", style=8)
+        + cell_str(12, 3, "Gastos netos lote", style=8)
+        + cell_formula(12, 4, f_m130_base, summary["base_gastos_130"], style=9)
+        + cell_formula_str(12, 5, f_m130_alert, m130_alert_cached, style=11 if summary["abonos_positive_count"] > 0 else 8)
         + "</row>"
     )
-    # Fila 13: Nota obligatoria Modelo 130 acumulado
+    # Fila 13: Nota obligatoria Modelo 130 acumulado + pares emparejados + abonos pendientes + multi-trimestre
+    nota_130_parts = [
+        "NOTA MODELO 130: El Modelo 130 es acumulado desde el 1 de enero: hay que combinar ingresos y gastos de todos los trimestres acumulados, pagos previos y retenciones."
+    ]
+    if summary["paired_note"]:
+        nota_130_parts.append(f"✓ {summary['paired_note']}.")
+    if summary["abonos_positive_count"] > 0:
+        nota_130_parts.append(
+            f"⚠ ABONOS SIN SIGNO: Se han excluido {summary['abonos_positive_count']} abono(s) sin signo negativo ({summary['abonos_positive_base']:.2f} € de base) para no inflar el gasto; comprueba si anulan compras de este lote."
+        )
+    if summary["multi_quarter_warning"]:
+        nota_130_parts.append(f"⚠ {summary['multi_quarter_warning']}")
     s2.append(
-        '<row r="13" ht="30" customHeight="1">'
-        + cell_str(13, 1, "NOTA MODELO 130: El Modelo 130 es acumulado desde el 1 de enero: hay que combinar ingresos y gastos de todos los trimestres acumulados, pagos previos y retenciones.", style=11)
+        '<row r="13" ht="42" customHeight="1">'
+        + cell_str(13, 1, " ".join(nota_130_parts), style=11)
         + "".join(cell_str(13, c, "", style=11) for c in range(2, 6))
         + "</row>"
     )
@@ -588,6 +694,7 @@ def build_aeat_xlsx(invoices: list, is_free_sample: bool = False) -> bytes:
     else:
         for idx, ex in enumerate(excluded_rows):
             rr = 5 + idx
+            is_ex_mixto = bool(ex.get("es_iva_mixto")) or str(ex.get("tipo_iva", "")).strip().lower() == "mixto"
             s3.append(
                 f'<row r="{rr}" ht="22" customHeight="1">'
                 + cell_int(rr, 1, ex["orden"], style=7)
@@ -596,7 +703,7 @@ def build_aeat_xlsx(invoices: list, is_free_sample: bool = False) -> bytes:
                 + cell_str(rr, 4, ex["nif"], style=5)
                 + cell_str(rr, 5, ex["proveedor"], style=4)
                 + cell_num(rr, 6, ex["base_imponible"], style=6)
-                + cell_int(rr, 7, ex["tipo_iva"], style=7)
+                + (cell_str(rr, 7, "Mixto", style=10) if is_ex_mixto else cell_int(rr, 7, int(ex["tipo_iva"]), style=7))
                 + cell_num(rr, 8, ex["cuota_iva"], style=6)
                 + cell_num(rr, 9, ex["total"], style=6)
                 + cell_str(rr, 10, ex["clasificacion_303"], style=10)
@@ -605,17 +712,40 @@ def build_aeat_xlsx(invoices: list, is_free_sample: bool = False) -> bytes:
             )
         ex_end = 4 + len(excluded_rows)
         ex_tot = ex_end + 1
-        ex_total_gross = round(sum(x["total"] for x in excluded_rows), 2)
+        f_s3_f = (
+            f'SUM(F5:F{ex_end})'
+            f'-SUMIFS(F5:F{ex_end},K5:K{ex_end},"{paired_crit}")'
+            f'-SUMIFS(F5:F{ex_end},K5:K{ex_end},"*sin signo negativo*",K5:K{ex_end},"{not_paired_crit}",F5:F{ex_end},">0")'
+        )
+        f_s3_h = (
+            f'SUM(H5:H{ex_end})'
+            f'-SUMIFS(H5:H{ex_end},K5:K{ex_end},"{paired_crit}")'
+            f'-SUMIFS(H5:H{ex_end},K5:K{ex_end},"*sin signo negativo*",K5:K{ex_end},"{not_paired_crit}",H5:H{ex_end},">0")'
+        )
+        f_s3_i = (
+            f'SUM(I5:I{ex_end})'
+            f'-SUMIFS(I5:I{ex_end},K5:K{ex_end},"{paired_crit}")'
+            f'-SUMIFS(I5:I{ex_end},K5:K{ex_end},"*sin signo negativo*",K5:K{ex_end},"{not_paired_crit}",I5:I{ex_end},">0")'
+        )
+        has_uns_s3 = summary["abonos_positive_count"] > 0
+        s3_note_parts = []
+        if summary["paired_note"]:
+            s3_note_parts.append(f"✓ {summary['paired_note']}")
+        if has_uns_s3:
+            s3_note_parts.append(
+                f"⚠ Excluye {summary['abonos_positive_count']} abono(s) sin signo negativo ({summary['abonos_positive_total']:.2f} € pendientes de descontar)"
+            )
+        s3_tot_note = " · ".join(s3_note_parts) if s3_note_parts else "Revisar tratamiento fiscal aparte"
         s3.append(
             f'<row r="{ex_tot}" ht="24" customHeight="1">'
             + "".join(cell_str(ex_tot, c, "", style=8) for c in range(1, 5))
-            + cell_str(ex_tot, 5, f"TOTAL EXCLUIDAS ({len(excluded_rows)} facturas):", style=8)
-            + cell_formula(ex_tot, 6, f"SUM(F5:F{ex_end})", summary["excluded_base"], style=9)
+            + cell_str(ex_tot, 5, f"TOTAL EXCLUIDAS ({len(excluded_rows)} filas · neto sin pares/abonos +):", style=8)
+            + cell_formula(ex_tot, 6, f_s3_f, summary["excluded_base_safe"], style=9)
             + cell_str(ex_tot, 7, "", style=8)
-            + cell_formula(ex_tot, 8, f"SUM(H5:H{ex_end})", summary["excluded_iva"], style=9)
-            + cell_formula(ex_tot, 9, f"SUM(I5:I{ex_end})", ex_total_gross, style=9)
+            + cell_formula(ex_tot, 8, f_s3_h, summary["excluded_iva_safe"], style=9)
+            + cell_formula(ex_tot, 9, f_s3_i, summary["excluded_gross_safe"], style=9)
             + cell_str(ex_tot, 10, STATUS_REVIEW, style=10)
-            + cell_str(ex_tot, 11, "Revisar tratamiento fiscal aparte", style=8)
+            + cell_str(ex_tot, 11, s3_tot_note, style=11 if has_uns_s3 else 8)
             + "</row>"
         )
 

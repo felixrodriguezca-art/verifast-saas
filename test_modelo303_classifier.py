@@ -78,8 +78,11 @@ def _eval_sheet1_sumifs_openpyxl(ws1, end_row: int, status_filter: str, vat_filt
         iva = float(ws1[f"J{r}"].value or 0.0)
         if status != status_filter:
             continue
-        if vat_filter is not None and int(round(float(vat or 0))) != int(vat_filter):
-            continue
+        if vat_filter is not None:
+            if isinstance(vat, str):
+                continue
+            if int(round(float(vat or 0))) != int(vat_filter):
+                continue
         if motivo_substr is not None and motivo_substr.lower() not in motivo.lower():
             continue
         cnt += 1
@@ -234,9 +237,9 @@ def run_all_tests():
     pro_headers = {"Cookie": f"vf_session={pro_token}", "X-Forwarded-For": "10.99.0.1"}
 
     try:
-        # === 0. /api/health == v5.3.4 ===
+        # === 0. /api/health == v5.3.5 ===
         st_h, h_data = _http_json(opener, f"{base_url}/api/health", method="GET")
-        assert st_h == 200 and "v5.3.4" in h_data.get("service", ""), f"Health inesperado: {h_data}"
+        assert st_h == 200 and "v5.3.5" in h_data.get("service", ""), f"Health inesperado: {h_data}"
         print(f"[OK] /api/health -> {h_data['service']}")
 
         # === 1. EXTRACCIÓN REAL VÍA /api/extract-pdf + VERIFICACIÓN INDIVIDUAL ===
@@ -267,8 +270,9 @@ def run_all_tests():
             expected_status = STATUS_INCLUDED if exp_inc else STATUS_REVIEW
             assert inv["clasificacion_303"] == expected_status
             extracted_batch.append((label, inv, exp_inc, exp_abono))
+            iva_fmt = f"{inv['tipo_iva']:>5s}" if isinstance(inv['tipo_iva'], str) else f"{inv['tipo_iva']:4d}%"
             print(
-                f"[OK] {label:58s} | Base={inv['base_imponible']:8.2f} | IVA={inv['tipo_iva']:2d}% ({inv['cuota_iva']:7.2f}) | "
+                f"[OK] {label:58s} | Base={inv['base_imponible']:8.2f} | IVA={iva_fmt} ({inv['cuota_iva']:7.2f}) | "
                 f"{inv['clasificacion_303']:18s} | Abono={'SÍ' if inv['es_abono'] else 'No':2s} | {inv['motivo_fiscal']}"
             )
 
@@ -278,10 +282,10 @@ def run_all_tests():
         assert inv_abono_neg["cuota_iva"] == -21.00
         assert inv_abono_neg["total"] == -121.00
 
-        # Comprobación específica: multi-IVA no inventa tipo único ni entra en 28/29
+        # Comprobación específica: multi-IVA muestra 'Mixto', no inventa tipo único ni entra en 28/29
         inv_multi = [inv for lbl, inv, _, _ in extracted_batch if lbl.startswith("14.")][0]
         assert inv_multi["incluida_303"] is False
-        assert inv_multi["tipo_iva"] == 0
+        assert inv_multi["tipo_iva"] == "Mixto" and inv_multi["es_iva_mixto"] is True
         assert "Varios tipos de IVA" in inv_multi["motivo_fiscal"]
 
         # === 2. PERSISTENCIA EN FLUJO REAL COMPLETO + ANTI-MANIPULACIÓN ===
@@ -413,19 +417,22 @@ def run_all_tests():
         assert ws2_f["E9"].value == f'=SUMIFS({s1_rng}!$J$5:$J${end_row},{s1_rng}!$N$5:$N${end_row},"Incluida 28/29")'
         assert ws2_f["C9"].value == f'=COUNTIFS({s1_rng}!$N$5:$N${end_row},"Incluida 28/29")'
         assert ws2_f["B10"].value == (
-            f'=IF(COUNTIFS({s1_rng}!$N$5:$N${end_row},"REVISAR fiscalidad",{s1_rng}!$O$5:$O${end_row},"*{CREDIT_NOTE_REASON_TAG}*")>0,'
-            f'"{CREDIT_NOTE_WARNING_TEXT}","Sin abonos ni rectificativas excluidos")'
+            f'=IF(COUNTIFS({s1_rng}!$N$5:$N${end_row},"REVISAR fiscalidad",{s1_rng}!$O$5:$O${end_row},"*{CREDIT_NOTE_REASON_TAG}*",{s1_rng}!$O$5:$O${end_row},"<>*Emparejado neto 0*")>0,'
+            f'"{CREDIT_NOTE_WARNING_TEXT}",'
+            f'IF(COUNTIFS({s1_rng}!$O$5:$O${end_row},"*Emparejado neto 0*")=2,"1 abono emparejado con su factura (neto 0,00 €)",'
+            f'IF(COUNTIFS({s1_rng}!$O$5:$O${end_row},"*Emparejado neto 0*")>2,"Abonos emparejados con sus facturas (neto 0,00 €)",'
+            f'"Sin abonos ni rectificativas excluidos")))'
         )
-        assert ws2_f["C10"].value == f'=COUNTIFS({s1_rng}!$N$5:$N${end_row},"REVISAR fiscalidad",{s1_rng}!$O$5:$O${end_row},"*{CREDIT_NOTE_REASON_TAG}*")'
+        assert ws2_f["C10"].value == f'=COUNTIFS({s1_rng}!$N$5:$N${end_row},"REVISAR fiscalidad",{s1_rng}!$O$5:$O${end_row},"*{CREDIT_NOTE_REASON_TAG}*",{s1_rng}!$O$5:$O${end_row},"<>*Emparejado neto 0*")'
         assert ws2_f["D10"].value == (
-            f'=-SUMIFS({s1_rng}!$H$5:$H${end_row},{s1_rng}!$N$5:$N${end_row},"REVISAR fiscalidad",{s1_rng}!$O$5:$O${end_row},"*{CREDIT_NOTE_REASON_TAG}*",{s1_rng}!$H$5:$H${end_row},"<0")'
-            f'+SUMIFS({s1_rng}!$H$5:$H${end_row},{s1_rng}!$N$5:$N${end_row},"REVISAR fiscalidad",{s1_rng}!$O$5:$O${end_row},"*{CREDIT_NOTE_REASON_TAG}*",{s1_rng}!$H$5:$H${end_row},">=0")'
+            f'=-SUMIFS({s1_rng}!$H$5:$H${end_row},{s1_rng}!$N$5:$N${end_row},"REVISAR fiscalidad",{s1_rng}!$O$5:$O${end_row},"*{CREDIT_NOTE_REASON_TAG}*",{s1_rng}!$O$5:$O${end_row},"<>*Emparejado neto 0*",{s1_rng}!$H$5:$H${end_row},"<0")'
+            f'+SUMIFS({s1_rng}!$H$5:$H${end_row},{s1_rng}!$N$5:$N${end_row},"REVISAR fiscalidad",{s1_rng}!$O$5:$O${end_row},"*{CREDIT_NOTE_REASON_TAG}*",{s1_rng}!$O$5:$O${end_row},"<>*Emparejado neto 0*",{s1_rng}!$H$5:$H${end_row},">=0")'
         )
         assert ws2_f["E10"].value == (
-            f'=-SUMIFS({s1_rng}!$J$5:$J${end_row},{s1_rng}!$N$5:$N${end_row},"REVISAR fiscalidad",{s1_rng}!$O$5:$O${end_row},"*{CREDIT_NOTE_REASON_TAG}*",{s1_rng}!$J$5:$J${end_row},"<0")'
-            f'+SUMIFS({s1_rng}!$J$5:$J${end_row},{s1_rng}!$N$5:$N${end_row},"REVISAR fiscalidad",{s1_rng}!$O$5:$O${end_row},"*{CREDIT_NOTE_REASON_TAG}*",{s1_rng}!$J$5:$J${end_row},">=0")'
+            f'=-SUMIFS({s1_rng}!$J$5:$J${end_row},{s1_rng}!$N$5:$N${end_row},"REVISAR fiscalidad",{s1_rng}!$O$5:$O${end_row},"*{CREDIT_NOTE_REASON_TAG}*",{s1_rng}!$O$5:$O${end_row},"<>*Emparejado neto 0*",{s1_rng}!$J$5:$J${end_row},"<0")'
+            f'+SUMIFS({s1_rng}!$J$5:$J${end_row},{s1_rng}!$N$5:$N${end_row},"REVISAR fiscalidad",{s1_rng}!$O$5:$O${end_row},"*{CREDIT_NOTE_REASON_TAG}*",{s1_rng}!$O$5:$O${end_row},"<>*Emparejado neto 0*",{s1_rng}!$J$5:$J${end_row},">=0")'
         )
-        assert ws2_f["C11"].value == f'=COUNTIFS({s1_rng}!$N$5:$N${end_row},"REVISAR fiscalidad",{s1_rng}!$O$5:$O${end_row},"*sin signo negativo*")'
+        assert ws2_f["C11"].value == f'=COUNTIFS({s1_rng}!$N$5:$N${end_row},"REVISAR fiscalidad",{s1_rng}!$O$5:$O${end_row},"*sin signo negativo*",{s1_rng}!$O$5:$O${end_row},"<>*Emparejado neto 0*")'
 
         # Verificar cero uso de TEXT( en Hoja 2 y cero citas de ley / BOE en Excel e index.html
         import re
@@ -439,9 +446,11 @@ def run_all_tests():
         assert not law_re.search(index_html), f"Cita legal prohibida en index.html: {law_re.search(index_html).group(0)}"
         assert CREDIT_NOTE_WARNING_TEXT in index_html
 
-        # Verificar valores cacheados vs evaluación independiente sobre Hoja 1 (abonos en valor absoluto)
+        # Verificar valores cacheados vs evaluación independiente sobre Hoja 1 (excluidas seguras + abonos en valor absoluto)
         c_inc, ev_b28, ev_i29 = _eval_sheet1_sumifs_openpyxl(ws1_v, end_row, STATUS_INCLUDED)
-        c_exc, ev_exb, ev_exi = _eval_sheet1_sumifs_openpyxl(ws1_v, end_row, STATUS_REVIEW)
+        c_exc = 0
+        ev_exb = 0.0
+        ev_exi = 0.0
         c_ab = 0
         ev_abb_abs = 0.0
         ev_abi_abs = 0.0
@@ -449,12 +458,24 @@ def run_all_tests():
         for r in range(5, end_row + 1):
             st_r = ws1_v[f"N{r}"].value
             mot_r = str(ws1_v[f"O{r}"].value or "")
-            if st_r == STATUS_REVIEW and CREDIT_NOTE_REASON_TAG.lower() in mot_r.lower():
-                c_ab += 1
-                ev_abb_abs += abs(float(ws1_v[f"H{r}"].value or 0.0))
-                ev_abi_abs += abs(float(ws1_v[f"J{r}"].value or 0.0))
-                if "sin signo negativo" in mot_r.lower():
-                    c_uns += 1
+            h_v = float(ws1_v[f"H{r}"].value or 0.0)
+            j_v = float(ws1_v[f"J{r}"].value or 0.0)
+            if st_r == STATUS_REVIEW:
+                c_exc += 1
+                is_p0 = "emparejado neto 0" in mot_r.lower()
+                is_u = ("sin signo negativo" in mot_r.lower()) and (not is_p0)
+                if not is_p0 and not (is_u and h_v > 0):
+                    ev_exb += h_v
+                if not is_p0 and not (is_u and j_v > 0):
+                    ev_exi += j_v
+                if (CREDIT_NOTE_REASON_TAG.lower() in mot_r.lower()) and (not is_p0):
+                    c_ab += 1
+                    ev_abb_abs += abs(h_v)
+                    ev_abi_abs += abs(j_v)
+                    if is_u:
+                        c_uns += 1
+        ev_exb = round(ev_exb, 2)
+        ev_exi = round(ev_exi, 2)
         ev_abb_abs = round(ev_abb_abs, 2)
         ev_abi_abs = round(ev_abi_abs, 2)
 
@@ -605,6 +626,220 @@ def run_all_tests():
         assert inv_neg_base_pos_tot["base_imponible"] == -100.00
         assert inv_neg_base_pos_tot["cuota_iva"] == -21.00
         print("  [OK] Segunda pasada: mixta IVA21+No sujeto (7437.62 / 1550.20 / 8987.82, F+8) | CIF emisor/cliente bloqueado | Abono base neg + total pos -> REVISAR")
+
+        # === PRUEBAS OBLIGATORIAS v5.3.5 (7a, 7b, 7c, 7d) ===
+        # 7a. Factura mixta -> 'Mixto' en web y Excel, editar sin perder cuota 1.550,20 €, 0 errores #VALUE! en Hoja 2
+        assert inv_mixed_iva21["tipo_iva"] == "Mixto" and inv_mixed_iva21["es_iva_mixto"] is True
+        edited_mixed = dict(inv_mixed_iva21)
+        edited_mixed["proveedor"] = "CONCESIONARIO EDITADO, S.L."
+        edited_mixed["fecha"] = "2026-02-10"
+        st_em, r_em = _http_json(opener, f"{base_url}/api/classify-invoices", {"invoices": [edited_mixed]}, headers=pro_headers)
+        assert st_em == 200 and r_em["ok"]
+        assert r_em["invoices"][0]["tipo_iva"] == "Mixto" and r_em["invoices"][0]["es_iva_mixto"] is True
+        assert r_em["invoices"][0]["cuota_iva"] == 1550.20, "Editar factura Mixto borró cuota_iva!"
+
+        # 7b. Proveedor con nombre de cliente pegado en la misma línea (PDF de 2 columnas) -> NO concatena el cliente
+        inv_two_col = vf_app.heuristic_parse_spanish_invoice(
+            "AUTOSUBASTAS DE VEHICULOS NORTE SL JUAN PEREZ GARCIA\n"
+            "CIF: B91112204\n"
+            "Factura venta F26005555\n"
+            "Fecha: 09/02/2026\n"
+            "Base Imponible: 100,00\nIVA 21%: 21,00\nTotal Factura: 121,00",
+            "dos_columnas_cliente.pdf",
+        )
+        assert inv_two_col["proveedor"] == "AUTOSUBASTAS DE VEHICULOS NORTE SL", f"Cliente pegado en proveedor: {inv_two_col['proveedor']}"
+
+        # 7c. Abono con nº propio distinto de "N.º factura corregida: F19560678" (+ abono sin nº propio -> REVISAR)
+        inv_abono_own = vf_app.heuristic_parse_spanish_invoice(
+            "AUTOSUBASTAS DE VEHICULOS NORTE SL\n"
+            "CIF: B91112204\n"
+            "Nº factura F19560678:\n"
+            "Abono venta NC2600123\n"
+            "Fecha abono abril 17, 2026\n"
+            "N.º factura corregida\nF19560678\n"
+            "Total EUR IVA excl.\n244.00\nImporte IVA\n51.24\nTotal EUR IVA incl.\n295.24\nIVA21",
+            "abono_con_num_propio.pdf",
+        )
+        assert inv_abono_own["num_factura"] == "NC2600123", f"Debía extraer NC2600123, obtuvo {inv_abono_own['num_factura']}"
+        assert inv_abono_own["factura_corregida_ref"] == "F19560678"
+
+        inv_abono_no_own = vf_app.heuristic_parse_spanish_invoice(
+            "AUTOSUBASTAS DE VEHICULOS NORTE SL\n"
+            "CIF: B91112204\n"
+            "Nota de abono\n"
+            "Fecha abono abril 17, 2026\n"
+            "N.º factura corregida: F19560678\n"
+            "Base Imponible: 100,00\nIVA 21%: 21,00\nTotal Factura: 121,00",
+            "abono_sin_num_propio.pdf",
+        )
+        assert inv_abono_no_own["num_factura"] == "REVISAR", f"Duplicó factura corregida en silencio: {inv_abono_no_own['num_factura']}"
+        assert inv_abono_no_own["factura_corregida_ref"] == "F19560678"
+
+        # 7d. EMPAREJAMIENTO 1-A-1: Factura BCA 7.437,62 + Abono BCA sin signo 7.437,62 + Google 17,76 -> NETO 17,76 € (sin doble resta)
+        inv_bca_buy = dict(inv_mixed_iva21)
+        inv_bca_buy["fecha"] = "2026-02-09"
+        inv_bca_buy["num_factura"] = "F19560678"
+
+        inv_bca_abono_pos_txt = (
+            "AUTOSUBASTAS DE VEHICULOS NORTE SL JUAN PEREZ GARCIA\n"
+            "CIF: B91112204\n"
+            "Nº factura F19560678:\n"
+            "Abono venta NC2600999\n"
+            "Fecha abono abril 17, 2026\n"
+            "N.º factura corregida\nF19560678\n"
+            "IVA21\n7,381.92\n1,550.20\nNO SUJETO\n55.70\n0.00\n"
+            "Total EUR IVA excl.\n7,437.62\nImporte IVA\n1,550.20\nTotal EUR IVA incl.\n8,987.82\n"
+            "No sujeto: Artículo 7 LIVA"
+        )
+        inv_bca_buy_txt = (
+            "AUTOSUBASTAS DE VEHICULOS NORTE SL\n"
+            "CIF: B91112204\n"
+            "Factura venta F19560678\n"
+            "Fecha factura febrero 9, 2026\n"
+            "IVA21\n7,381.92\n1,550.20\nNO SUJETO\n55.70\n0.00\n"
+            "Total EUR IVA excl.\n7,437.62\nImporte IVA\n1,550.20\nTotal EUR IVA incl.\n8,987.82\n"
+            "No sujeto: Artículo 7 LIVA"
+        )
+        inv_google_1776_txt = (
+            "Google Cloud EMEA Limited\nDublin 4, Ireland\nNúmero de IVA: IE3668997OH\n"
+            "Número de factura: 5554218341\nFecha de la factura: 30 abr 2026\n"
+            "De acuerdo con el artículo 196 de la Directiva del Consejo 2006/112/CEE\n"
+            "Subtotal en EUR: 17,76\nI.V.A. (0%): 0,00\nTotal en EUR: 17,76"
+        )
+        inv_bca_abono_pos = vf_app.heuristic_parse_spanish_invoice(inv_bca_abono_pos_txt, "abono_bca_sin_signo.pdf")
+        inv_google_1776 = vf_app.heuristic_parse_spanish_invoice(inv_google_1776_txt, "google_1776.pdf")
+
+        # Escenario 1: Par exacto (Factura + Abono sin signo + Google) -> neto 17,76 € en todas las hojas (sin doble resta)
+        crit_batch = [dict(inv_bca_buy), dict(inv_bca_abono_pos), dict(inv_google_1776)]
+        crit_sum = summarize_invoices_303(crit_batch)
+        assert crit_sum["paired_count"] == 1 and crit_sum["paired_unsigned_count"] == 1
+        assert crit_sum["abonos_count"] == 0 and crit_sum["abonos_positive_count"] == 0
+        assert crit_sum["abonos_warning"] == ""
+        assert crit_sum["base_gastos_130"] == 17.76, f"D12 esperado 17.76, obtenido {crit_sum['base_gastos_130']}"
+        assert crit_sum["total_gross_all"] == 17.76
+        assert crit_sum["total_iva_all"] == 0.00
+        assert "1T 2026 y 2T 2026" in crit_batch[0]["motivo_fiscal"]
+        assert "Emparejado neto 0" in crit_batch[0]["motivo_fiscal"] and "Emparejado neto 0" in crit_batch[1]["motivo_fiscal"]
+
+        crit_xlsx = build_aeat_xlsx(crit_batch)
+        wb_cf = openpyxl.load_workbook(io.BytesIO(crit_xlsx), data_only=False)
+        wb_cv = openpyxl.load_workbook(io.BytesIO(crit_xlsx), data_only=True)
+        ws1_cf, ws1_cv = wb_cf["1. Libro Registro AEAT"], wb_cv["1. Libro Registro AEAT"]
+        ws2_cf, ws2_cv = wb_cf["2. Resumen Mod 303 y 130"], wb_cv["2. Resumen Mod 303 y 130"]
+        ws3_cf, ws3_cv = wb_cf["3. REVISAR fiscalidad"], wb_cv["3. REVISAR fiscalidad"]
+
+        # Importes originales conservados por trazabilidad en filas 5 y 6, 'Mixto' en I5/I6 y G5/G6
+        assert ws1_cv["H5"].value == 7437.62 and ws1_cv["H6"].value == 7437.62
+        assert ws1_cv["I5"].value == "Mixto" and ws1_cf["J5"].value == 1550.20
+        assert ws1_cv["I6"].value == "Mixto" and ws1_cf["J6"].value == 1550.20
+        assert ws3_cv["G5"].value == "Mixto" and ws3_cv["G6"].value == "Mixto"
+        # Totales netos exactos = 17,76 € (SIN doble resta -7.419,86 €!)
+        assert ws1_cv["H8"].value == 17.76 and ws1_cv["J8"].value == 0.00 and ws1_cv["M8"].value == 17.76
+        assert ws2_cv["D8"].value == 17.76 and ws2_cv["E8"].value == 0.00
+        assert ws2_cv["D9"].value == 0.00 and ws2_cv["E9"].value == 0.00
+        assert ws2_cv["C10"].value == 0 and ws2_cv["D10"].value == 0.00 and ws2_cv["E10"].value == 0.00 and ws2_cv["C11"].value == 0
+        assert ws2_cv["D11"].value == 0.00 and ws2_cv["E11"].value == 0.00
+        assert "<>*Emparejado neto 0*" in ws2_cf["D11"].value and '">0"' in ws2_cf["D11"].value
+        assert "<>*Emparejado neto 0*" in ws2_cf["E11"].value and '">0"' in ws2_cf["E11"].value
+        assert ws2_cv["B10"].value == "1 abono emparejado con su factura (neto 0,00 €)"
+        assert ws2_cv["D12"].value == 17.76
+        assert ws2_cv["E12"].value == "1 abono emparejado con su factura (neto 0,00 €)"
+        assert "1T 2026" in str(ws2_cv["A13"].value) and "2T 2026" in str(ws2_cv["A13"].value)
+        assert ws3_cv["F8"].value == 17.76 and ws3_cv["H8"].value == 0.00 and ws3_cv["I8"].value == 17.76
+
+        # Escenario 2: Google 17,76 € + Abono BCA sin signo SIN factura original -> mantiene aviso v5.3.5
+        sc2_batch = [dict(inv_google_1776), dict(inv_bca_abono_pos)]
+        sc2_sum = summarize_invoices_303(sc2_batch)
+        assert sc2_sum["paired_count"] == 0 and sc2_sum["abonos_count"] == 1 and sc2_sum["abonos_positive_count"] == 1
+        assert sc2_sum["abonos_warning"] == CREDIT_NOTE_WARNING_TEXT
+        assert sc2_sum["base_gastos_130"] == 17.76
+
+        # Escenario 3: Factura + Abono parcial (500 €) o NIF distinto -> NO empareja, mantiene aviso
+        ab_parcial = dict(inv_bca_abono_pos)
+        ab_parcial["base_imponible"] = 500.00
+        ab_parcial["cuota_iva"] = 105.00
+        ab_parcial["total"] = 605.00
+        sc3a_sum = summarize_invoices_303([dict(inv_bca_buy), ab_parcial])
+        assert sc3a_sum["paired_count"] == 0 and sc3a_sum["abonos_count"] == 1 and sc3a_sum["abonos_warning"] == CREDIT_NOTE_WARNING_TEXT
+
+        ab_otro_nif = dict(inv_bca_abono_pos)
+        ab_otro_nif["nif"] = "B12345678"
+        sc3b_sum = summarize_invoices_303([dict(inv_bca_buy), ab_otro_nif])
+        assert sc3b_sum["paired_count"] == 0 and sc3b_sum["abonos_count"] == 1 and sc3b_sum["abonos_warning"] == CREDIT_NOTE_WARNING_TEXT
+
+        # Escenario 4: 1 Factura + 2 Abonos iguales sin signo -> solo empareja 1-a-1, el 2º queda con aviso activo (D11=7437.62, NO 14875.24)
+        sc4_batch = [dict(inv_bca_buy), dict(inv_bca_abono_pos), dict(inv_bca_abono_pos), dict(inv_google_1776)]
+        sc4_sum = summarize_invoices_303(sc4_batch)
+        assert sc4_sum["paired_count"] == 1 and sc4_sum["abonos_count"] == 1 and sc4_sum["abonos_positive_count"] == 1
+        assert sc4_sum["abonos_warning"] == CREDIT_NOTE_WARNING_TEXT
+        assert sc4_sum["base_gastos_130"] == 17.76
+        assert sc4_batch[1]["emparejada_neto_cero"] is True and sc4_batch[2]["emparejada_neto_cero"] is False
+        wb_sc4 = openpyxl.load_workbook(io.BytesIO(build_aeat_xlsx(sc4_batch)), data_only=True)
+        ws2_sc4 = wb_sc4["2. Resumen Mod 303 y 130"]
+        assert ws2_sc4["C11"].value == 1 and ws2_sc4["D11"].value == 7437.62 and ws2_sc4["E11"].value == 1550.20
+
+        # Escenario 4b: Factura nacional 'Incluida 28/29' (100 € / 21 €) emparejada con abono sin signo (100 € / 21 €) -> D5:E7 y D9:E9 = 0,00 €
+        nat_orig = vf_app.heuristic_parse_spanish_invoice(
+            "PROVEEDOR NACIONAL TEST, S.L.\nCIF: B81234567\nFACTURA Nº NAT-2026-01\nFecha: 10/11/2026\n"
+            "Servicios de soporte\nBase Imponible: 100,00\nIVA 21%: 21,00\nTotal Factura: 121,00",
+            "nat_orig.pdf",
+        )
+        assert nat_orig["incluida_303"] is True
+        nat_abono = vf_app.heuristic_parse_spanish_invoice(
+            "PROVEEDOR NACIONAL TEST, S.L.\nCIF: B81234567\nFACTURA RECTIFICATIVA Nº R-NAT-01\n"
+            "N.º factura corregida: NAT-2026-01\nFecha: 15/11/2026\n"
+            "Anulación servicio\nBase Imponible: 100,00\nIVA 21%: 21,00\nTotal Factura: 121,00",
+            "nat_abono.pdf",
+        )
+        nat_pair_batch = [nat_orig, nat_abono]
+        nat_pair_sum = summarize_invoices_303(nat_pair_batch)
+        assert nat_pair_sum["paired_count"] == 1
+        assert nat_pair_sum["base_28"] == 0.00 and nat_pair_sum["iva_29"] == 0.00
+        assert nat_pair_sum["base_gastos_130"] == 0.00 and nat_pair_sum["total_gross_all"] == 0.00
+        assert nat_orig["incluida_303"] is False and nat_orig["clasificacion_303"] == STATUS_REVIEW
+        wb_np = openpyxl.load_workbook(io.BytesIO(build_aeat_xlsx(nat_pair_batch)), data_only=True)
+        ws2_np = wb_np["2. Resumen Mod 303 y 130"]
+        assert ws2_np["D5"].value == 0.00 and ws2_np["E5"].value == 0.00
+        assert ws2_np["D9"].value == 0.00 and ws2_np["E9"].value == 0.00
+        assert ws2_np["D12"].value == 0.00 and ws2_np["D11"].value == 0.00 and ws2_np["E11"].value == 0.00
+
+        # Escenario 5: Factura + Abono YA en negativo (-7.437,62 €) + Google -> 17,76 € sin doble resta
+        inv_bca_abono_neg = dict(inv_bca_abono_pos)
+        inv_bca_abono_neg["base_imponible"] = -7437.62
+        inv_bca_abono_neg["cuota_iva"] = -1550.20
+        inv_bca_abono_neg["total"] = -8987.82
+        neg_crit_batch = [dict(inv_bca_buy), inv_bca_abono_neg, dict(inv_google_1776)]
+        neg_crit_sum = summarize_invoices_303(neg_crit_batch)
+        assert neg_crit_sum["paired_count"] == 1 and neg_crit_sum["paired_negative_count"] == 1
+        assert neg_crit_sum["base_gastos_130"] == 17.76 and neg_crit_sum["total_gross_all"] == 17.76
+        wb_nc = openpyxl.load_workbook(io.BytesIO(build_aeat_xlsx(neg_crit_batch)), data_only=True)
+        assert wb_nc["1. Libro Registro AEAT"]["H8"].value == 17.76
+        assert wb_nc["1. Libro Registro AEAT"]["M8"].value == 17.76
+        assert wb_nc["2. Resumen Mod 303 y 130"]["D8"].value == 17.76
+        assert wb_nc["2. Resumen Mod 303 y 130"]["D12"].value == 17.76
+        assert wb_nc["3. REVISAR fiscalidad"]["F8"].value == 17.76
+
+        # Escenario 6 (HTTP /api/extract-pdf -> /api/classify-invoices): persistencia HMAC de factura_corregida_ref y ruptura al editar
+        _, ex_buy = _http_json(opener, f"{base_url}/api/extract-pdf", {"filename": "buy.pdf", "raw_text": inv_bca_buy_txt, "is_demo": False}, headers=pro_headers)
+        _, ex_ab = _http_json(opener, f"{base_url}/api/extract-pdf", {"filename": "ab.pdf", "raw_text": inv_bca_abono_pos_txt, "is_demo": False}, headers=pro_headers)
+        _, ex_gg = _http_json(opener, f"{base_url}/api/extract-pdf", {"filename": "gg.pdf", "raw_text": inv_google_1776_txt, "is_demo": False}, headers=pro_headers)
+        st_p1, res_p1 = _http_json(opener, f"{base_url}/api/classify-invoices", {"invoices": [ex_buy["invoice"], ex_ab["invoice"], ex_gg["invoice"]]}, headers=pro_headers)
+        assert st_p1 == 200 and res_p1["summary"]["paired_count"] == 1 and res_p1["summary"]["base_gastos_130"] == 17.76
+
+        # Editar importe del abono -> rompe el emparejamiento automáticamente
+        ab_edited = dict(ex_ab["invoice"])
+        ab_edited["base_imponible"] = 5000.00
+        ab_edited["total"] = 6550.20
+        st_p2, res_p2 = _http_json(opener, f"{base_url}/api/classify-invoices", {"invoices": [ex_buy["invoice"], ab_edited, ex_gg["invoice"]]}, headers=pro_headers)
+        assert st_p2 == 200 and res_p2["summary"]["paired_count"] == 0 and res_p2["summary"]["abonos_count"] == 1 and res_p2["summary"]["abonos_warning"] == CREDIT_NOTE_WARNING_TEXT
+
+        # Editar NIF del abono -> rompe el emparejamiento automáticamente
+        ab_edited_nif = dict(ex_ab["invoice"])
+        ab_edited_nif["nif"] = "B99999999"
+        st_p3, res_p3 = _http_json(opener, f"{base_url}/api/classify-invoices", {"invoices": [ex_buy["invoice"], ab_edited_nif, ex_gg["invoice"]]}, headers=pro_headers)
+        assert st_p3 == 200 and res_p3["summary"]["paired_count"] == 0 and res_p3["summary"]["abonos_count"] == 1
+
+        print("  [OK] Emparejamiento 1-a-1: los 6 escenarios verificados (neto 17,76 €, sin doble resta, ruptura al editar NIF/importe)")
 
         # === 4. LÍMITES Y SEGURIDAD DE POST /api/classify-invoices ===
         print("\n=== LÍMITES Y SEGURIDAD DE POST /api/classify-invoices ===")

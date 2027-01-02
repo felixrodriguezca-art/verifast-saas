@@ -228,13 +228,14 @@ def _get_fiscal_token_secret() -> str:
     return _get_session_secret() or _get_ip_hash_salt()
 
 
-def _sign_fiscal_ctx(extract_id: str, signals: list, motivo_lectura: str, no_text_detected: bool) -> str:
-    """Firma con HMAC-SHA256 el contexto fiscal extraído en servidor para evitar que el cliente lo borre o manipule."""
+def _sign_fiscal_ctx(extract_id: str, signals: list, motivo_lectura: str, no_text_detected: bool, factura_corregida_ref: str = "") -> str:
+    """Firma con HMAC-SHA256 el contexto fiscal extraído en servidor (incluyendo factura_corregida_ref) para evitar manipulación."""
     payload = {
         "eid": str(extract_id or ""),
         "s": sanitize_signals(signals),
         "ml": str(motivo_lectura or ""),
         "nt": bool(no_text_detected),
+        "fcr": str(factura_corregida_ref or "").strip().upper(),
     }
     raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
     p_b64 = _b64url_encode(raw)
@@ -257,17 +258,19 @@ def _verify_fiscal_ctx(token: str):
             "signals": sanitize_signals(data.get("s", [])),
             "motivo_lectura": str(data.get("ml", "") or ""),
             "no_text_detected": bool(data.get("nt", False)),
+            "factura_corregida_ref": str(data.get("fcr", "") or "").strip().upper(),
         }
     except Exception:
         return None
 
 
-def _cache_extracted_fiscal_ctx(extract_id: str, huella: str, signals: list, motivo_lectura: str, no_text_detected: bool):
-    """Guarda en RAM acotada (sin PII) las señales extraídas del PDF por extract_id y huella original."""
+def _cache_extracted_fiscal_ctx(extract_id: str, huella: str, signals: list, motivo_lectura: str, no_text_detected: bool, factura_corregida_ref: str = ""):
+    """Guarda en RAM acotada las señales fiscales extraídas del PDF por extract_id y huella original."""
     entry = {
         "signals": sanitize_signals(signals),
         "motivo_lectura": str(motivo_lectura or ""),
         "no_text_detected": bool(no_text_detected),
+        "factura_corregida_ref": str(factura_corregida_ref or "").strip().upper(),
     }
     while len(EXTRACTED_SIGNALS_CACHE) >= EXTRACTED_SIGNALS_CACHE_MAX:
         EXTRACTED_SIGNALS_CACHE.pop(next(iter(EXTRACTED_SIGNALS_CACHE)))
@@ -280,24 +283,33 @@ def _cache_extracted_fiscal_ctx(extract_id: str, huella: str, signals: list, mot
 def _restore_server_fiscal_context(inv: dict) -> dict:
     """
     Reconstruye en servidor el contexto fiscal autoritativo de una factura antes de clasificar/exportar:
-      - Ignora cualquier clasificación previa enviada por el cliente (incluida_303, clasificacion_303, etc.).
-      - Combina (unión restrictiva) el token HMAC firmado, la caché en servidor por extract_id/huella
-        y las señales permitidas que vengan en el payload. Un cliente nunca puede eliminar flags del servidor.
+      - Ignora cualquier clasificación o emparejamiento previo enviado por el cliente.
+      - Reutiliza factura_corregida_ref ÚNICAMENTE desde el token HMAC verificado o caché del servidor
+        (nunca confía en un factura_corregida_ref falsificado por el cliente).
+      - Combina (unión restrictiva) señales del token HMAC, caché del servidor y payload.
     """
-    for forged_key in ("incluida_303", "clasificacion_303", "motivo_fiscal", "es_abono"):
+    for forged_key in (
+        "incluida_303", "clasificacion_303", "motivo_fiscal", "es_abono",
+        "emparejada_neto_cero", "emparejada_negativa", "par_tipo", "par_ref",
+    ):
         inv.pop(forged_key, None)
 
     merged_signals = set(sanitize_signals(inv.get("fiscal_signals")))
     motivo_lectura = str(inv.get("motivo_lectura", "") or "").strip()
     no_text = bool(inv.get("no_text_detected", False))
+    server_fcr = ""
+    had_server_ctx = False
 
     tok_ctx = _verify_fiscal_ctx(str(inv.get("fiscal_token", "") or ""))
     if tok_ctx:
+        had_server_ctx = True
         merged_signals.update(tok_ctx["signals"])
         if tok_ctx["motivo_lectura"] and not motivo_lectura:
             motivo_lectura = tok_ctx["motivo_lectura"]
         if tok_ctx["no_text_detected"]:
             no_text = True
+        if tok_ctx["factura_corregida_ref"]:
+            server_fcr = tok_ctx["factura_corregida_ref"]
 
     eid = str(inv.get("extract_id", "") or "").strip()
     huella = str(inv.get("huella_sha256", "") or "").strip()
@@ -306,19 +318,24 @@ def _restore_server_fiscal_context(inv: dict) -> dict:
             continue
         cached = EXTRACTED_SIGNALS_CACHE.get(cache_key)
         if cached:
+            had_server_ctx = True
             merged_signals.update(cached["signals"])
             if cached["motivo_lectura"] and not motivo_lectura:
                 motivo_lectura = cached["motivo_lectura"]
             if cached["no_text_detected"]:
                 no_text = True
+            if cached.get("factura_corregida_ref") and not server_fcr:
+                server_fcr = cached["factura_corregida_ref"]
 
     inv["fiscal_signals"] = sorted(merged_signals)
+    # Solo aceptar factura_corregida_ref avalada por token HMAC o caché del servidor (evita emparejamientos falsificados)
+    inv["factura_corregida_ref"] = server_fcr if had_server_ctx else ""
     if motivo_lectura:
         inv["motivo_lectura"] = motivo_lectura
     if no_text:
         inv["no_text_detected"] = True
-    if eid or merged_signals or motivo_lectura or no_text:
-        inv["fiscal_token"] = _sign_fiscal_ctx(eid, inv["fiscal_signals"], motivo_lectura, no_text)
+    if eid or merged_signals or motivo_lectura or no_text or server_fcr:
+        inv["fiscal_token"] = _sign_fiscal_ctx(eid, inv["fiscal_signals"], motivo_lectura, no_text, server_fcr)
     return inv
 
 
@@ -621,6 +638,25 @@ def _clean_vendor_name(raw_name: str) -> str:
         name, flags=re.IGNORECASE
     )[0]
 
+    # Cortar antes de marcadores de cliente/receptor que puedan ir pegados en la misma línea (PDFs de 2 columnas)
+    name = re.split(
+        r"\s+(?:cliente|datos\s+del\s+cliente|facturar\s+a|receptor|destinatario|a\s+la\s+atenci[óo]n\s+de|cif/?nif|n\.?i\.?f\.?|c\.?i\.?f\.?)\b",
+        name, flags=re.IGNORECASE
+    )[0]
+
+    # Si tras una forma societaria (S.L., SL, S.A., Limited, etc.) viene texto pegado de otra columna
+    # (p. ej. el nombre del cliente: "EMPRESA AUTOSUBASTAS SL NOMBRE CLIENTE"), recortar justo tras la forma societaria,
+    # conservando únicamente sufijos de sucursal/división precedidos de guión o paréntesis ("- División Galicia", "(España)").
+    corp_tail_m = re.search(
+        r"\b(S\.L\.U\.|S\.A\.U\.|S\.L\.P\.|S\.L\.|S\.A\.|S\.C\.P\.|S\.COOP\.|S\.A\.R\.L\.|SLU|SAU|SLP|SL|SA|SARL|GMBH|LIMITED|LTD\.?|L\.L\.C\.|LLC|INC\.?)(?=\s+[^\s\-–—(])",
+        name, flags=re.IGNORECASE
+    )
+    if corp_tail_m:
+        tail_after = name[corp_tail_m.end():].strip()
+        # No cortar si es un complemento societario legítimo tipo "y Cía" o "Unipersonal"
+        if not re.match(r"^(?:unipersonal|espa[ñn]a|iberia|europe|eu|emea|y\s+c[ií]a)\b", tail_after, flags=re.IGNORECASE):
+            name = name[:corp_tail_m.end()]
+
     # Si hay separadores de dirección como '|' o 'Calle'/'C/'/'Avda.', cortar antes
     name = name.split("|")[0]
     name = re.split(r"\s+(?:Calle|C/|Avda\.?|Avenida|Paseo|Plaza|Pol[íi]gono)\b", name, flags=re.IGNORECASE)[0]
@@ -895,16 +931,36 @@ def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") ->
         m = months_es.get(m_name.lower(), "01")
         fecha = f"{y}-{m}-{int(d):02d}"
 
-    # 5. Extraer Nº Factura real (soporta Nº, N.º, N°, N., NUM., NÚM., Nº., Factura venta, Abono venta, etc.)
-    num_factura = ""
+    # 5. Extraer referencia de factura corregida (en abonos/rectificativas) y Nº de factura PROPIO
     num_marker = r"(?:n\.?\s*[º°]\.?|n[úu]m(?:ero)?\.?|no\.|n\.(?!\s*i\.?\s*f\b)|#)"
-    inv_num_patterns = [
+
+    factura_corregida_ref = ""
+    corr_m = re.search(
+        r"(?:n\.?\s*[º°]\.?\s*factura\s+corregida|factura\s+(?:corregida|rectificada)|rectifica\s+a(?:\s+la\s+factura)?)\s*[:#.-]?\s*([A-Z0-9][A-Z0-9/_-]{2,26})",
+        norm_text, re.IGNORECASE
+    )
+    if corr_m:
+        cand_corr = corr_m.group(1).strip(" .,:;-_/")
+        if any(ch.isdigit() for ch in cand_corr):
+            factura_corregida_ref = cand_corr.upper()
+
+    is_credit_note_doc = ("abono_rectificativa" in fiscal_signals) or bool(factura_corregida_ref)
+
+    num_factura = ""
+    credit_note_num_patterns = [
+        r"\babono\s+venta\s*[:#.-]?\s*([A-Z0-9][A-Z0-9/_-]{3,26})",
+        rf"\b(?:factura\s+rectificativa|nota\s+de\s+abono|factura\s+de\s+abono|credit\s+note)\s*{num_marker}?\s*[:#.-]?\s*([A-Z0-9][A-Z0-9/_-]{{2,26}})",
+        rf"\babono\s*{num_marker}\s*[:#.-]?\s*([A-Z0-9][A-Z0-9/_-]{{2,26}})",
+    ]
+    standard_inv_num_patterns = [
         rf"\b(?:factura(?:\s+(?:rectificativa|de\s+abono|simplificada))?|nota\s+de\s+abono|fra\.?)\s*{num_marker}\s*[:#.-]?\s*([A-Z0-9][A-Z0-9/_-]{{2,26}})",
-        rf"(?:n[úu]mero\s+de\s+factura|{num_marker}\s*(?:de\s*)?factura|{num_marker}\s*(?:de\s*)?venta|invoice\s*(?:no\.?|number|#))\s*[:#.-]?\s*([A-Z0-9][A-Z0-9/_-]{{2,26}})",
+        rf"(?:n[úu]mero\s+de\s+factura|{num_marker}\s*(?:de\s*)?factura(?!\s+(?:corregida|rectificada))|{num_marker}\s*(?:de\s*)?venta|invoice\s*(?:no\.?|number|#))\s*[:#.-]?\s*([A-Z0-9][A-Z0-9/_-]{{2,26}})",
         r"\b(?:factura\s+venta|abono\s+venta)\s*[:#.-]?\s*([A-Z0-9][A-Z0-9/_-]{3,26})",
-        r"\b(?:factura|fra\.?|serie)\s*[:#.-]?\s+([A-Z0-9][A-Z0-9/_-]{3,26})",
+        r"\b(?:factura(?!\s+(?:corregida|rectificada))|fra\.?|serie)\s*[:#.-]?\s+([A-Z0-9][A-Z0-9/_-]{3,26})",
         rf"\brecibo\s*{num_marker}?\s*[:#.-]?\s*([A-Z0-9][A-Z0-9/_-]{{3,24}})",
     ]
+    inv_num_patterns = (credit_note_num_patterns + standard_inv_num_patterns) if is_credit_note_doc else standard_inv_num_patterns
+
     # Solo bloquear CIF/NIF reales del emisor o del cliente (NO descartar números de factura tipo F + 8 dígitos)
     detected_party_ids = {nif_proveedor} | set(client_cifs) | set(client_pnifs) | set(foreign_emitter_ids)
     if nif_proveedor and nif_proveedor != "REVISAR":
@@ -913,6 +969,10 @@ def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") ->
         if cid and not re.match(r"^F\d{8}$", cid):
             detected_party_ids.add(cid)
     blacklist_tokens = detected_party_ids | {"2020", "2021", "2022", "2023", "2024", "2025", "2026", "2027"}
+    if is_credit_note_doc and factura_corregida_ref:
+        # En abonos/rectificativas, NUNCA devolver silenciosamente el número de la factura corregida como número propio
+        blacklist_tokens.add(factura_corregida_ref)
+
     for pat in inv_num_patterns:
         for m in re.finditer(pat, norm_text, re.IGNORECASE):
             cand = m.group(1).strip(" .,:;-_/")
@@ -1156,11 +1216,13 @@ def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") ->
     result = {
         "fecha": fecha,
         "num_factura": num_factura,
+        "factura_corregida_ref": factura_corregida_ref,
         "proveedor": proveedor,
         "nif": nif_proveedor,
         "concepto": concepto,
         "base_imponible": base_imponible,
-        "tipo_iva": tipo_iva,
+        "tipo_iva": "Mixto" if (is_multi_vat or is_mixed_no_sujeto) else tipo_iva,
+        "es_iva_mixto": bool(is_multi_vat or is_mixed_no_sujeto),
         "cuota_iva": cuota_iva,
         "tipo_irpf": tipo_irpf,
         "cuota_irpf": cuota_irpf,
@@ -1465,7 +1527,7 @@ class VeriFastHandler(BaseHTTPRequestHandler):
         elif clean_path == "/api/health":
             self._send_json({
                 "status": "ok",
-                "service": "VeriFast Fiscal Engine v5.3.4 (EU-Frankfurt)",
+                "service": "VeriFast Fiscal Engine v5.3.5 (EU-Frankfurt)",
                 "region": "eu-central-frankfurt",
             })
 
@@ -1720,6 +1782,7 @@ class VeriFastHandler(BaseHTTPRequestHandler):
                 invoice_data["fiscal_signals"],
                 str(invoice_data.get("motivo_lectura", "") or ""),
                 bool(invoice_data.get("no_text_detected", False)),
+                str(invoice_data.get("factura_corregida_ref", "") or ""),
             )
             _cache_extracted_fiscal_ctx(
                 extract_id,
@@ -1727,6 +1790,7 @@ class VeriFastHandler(BaseHTTPRequestHandler):
                 invoice_data["fiscal_signals"],
                 str(invoice_data.get("motivo_lectura", "") or ""),
                 bool(invoice_data.get("no_text_detected", False)),
+                str(invoice_data.get("factura_corregida_ref", "") or ""),
             )
             updated_usage = self._get_usage_counts(ip_key, sid_key)
 

@@ -14,9 +14,12 @@ STATUS_REVIEW = "REVISAR fiscalidad"
 
 CREDIT_NOTE_REASON_TAG = "Abono / factura rectificativa"
 CREDIT_NOTE_WARNING_TEXT = "Hay abonos sin restar: los totales pueden estar inflados"
+PAIRED_NET_ZERO_TAG = "Emparejado neto 0"
+PAIRED_NEG_ALREADY_NETTED_TAG = "ya restado por signo negativo"
 
 SPANISH_CURRENT_VAT_RATES = (21, 10, 4)
 ARITHMETIC_TOLERANCE_EUR = 0.05
+PAIRING_TOLERANCE_EUR = 0.01
 # Umbral orientativo configurable para posible bien de inversión (base imponible >= 3.005,06 €)
 INVESTMENT_GOOD_THRESHOLD_EUR = float(os.getenv("INVESTMENT_GOOD_THRESHOLD_EUR", "3005.06"))
 
@@ -288,8 +291,10 @@ def classify_invoice_303(inv: dict, raw_text: str = "") -> dict:
         base = float(inv.get("base_imponible", 0.0))
     except Exception:
         base = 0.0
+    raw_tipo_iva = inv.get("tipo_iva", 0.0)
+    is_tipo_iva_mixto_flag = bool(inv.get("es_iva_mixto")) or str(raw_tipo_iva).strip().lower() == "mixto"
     try:
-        tipo_iva = float(inv.get("tipo_iva", 0.0))
+        tipo_iva = 0.0 if str(raw_tipo_iva).strip().lower() == "mixto" else float(raw_tipo_iva)
     except Exception:
         tipo_iva = 0.0
     try:
@@ -361,6 +366,7 @@ def classify_invoice_303(inv: dict, raw_text: str = "") -> dict:
     is_mixed_no_sujeto = "mixed_vat_no_sujeto" in signals
     if is_mixed_no_sujeto:
         _add("Factura mixta (parte con IVA y parte no sujeta/exenta — desglose manual)")
+    es_iva_mixto = bool(is_multi_vat or is_mixed_no_sujeto or is_tipo_iva_mixto_flag)
 
     # 7. Posible bien de inversión: SOLO por umbral de base imponible >= INVESTMENT_GOOD_THRESHOLD_EUR
     # (palabras clave como 'furgoneta', 'maquinaria' o 'vehículo' bajo umbral NO disparan bien de inversión)
@@ -414,6 +420,7 @@ def classify_invoice_303(inv: dict, raw_text: str = "") -> dict:
             "clasificacion_303": STATUS_REVIEW,
             "motivo_fiscal": "; ".join(reasons),
             "es_abono": es_abono,
+            "es_iva_mixto": es_iva_mixto,
         }
 
     return {
@@ -421,6 +428,7 @@ def classify_invoice_303(inv: dict, raw_text: str = "") -> dict:
         "clasificacion_303": STATUS_INCLUDED,
         "motivo_fiscal": "Operación interior corriente con IVA español",
         "es_abono": False,
+        "es_iva_mixto": False,
     }
 
 
@@ -431,14 +439,176 @@ def apply_classification_to_invoice(inv: dict, raw_text: str = "") -> dict:
     inv["clasificacion_303"] = res["clasificacion_303"]
     inv["motivo_fiscal"] = res["motivo_fiscal"]
     inv["es_abono"] = res["es_abono"]
+    inv["es_iva_mixto"] = res["es_iva_mixto"]
+    if res["es_iva_mixto"]:
+        inv["tipo_iva_display"] = "Mixto"
+    else:
+        try:
+            t_val = int(round(float(inv.get("tipo_iva", 0) or 0)))
+        except Exception:
+            t_val = 0
+        inv["tipo_iva_display"] = f"{t_val} %"
     return inv
+
+
+def _extract_quarter_label(date_str: str) -> str:
+    try:
+        parts = str(date_str or "").replace("/", "-").split("-")
+        if len(parts) != 3:
+            return ""
+        month = int(parts[1])
+        if not (1 <= month <= 12):
+            return ""
+        q = (month - 1) // 3 + 1
+        year = parts[0] if len(parts[0]) == 4 else parts[2]
+        if len(year) != 4 or not year.isdigit():
+            return ""
+        return f"{q}T {year}"
+    except Exception:
+        return ""
+
+
+def _norm_party_id(val: str) -> str:
+    clean = re.sub(r"[-\s.]", "", str(val or "").strip().upper())
+    return "" if (not clean or clean == "REVISAR") else clean
+
+
+def _norm_invoice_ref(val: str) -> str:
+    clean = re.sub(r"\s+", "", str(val or "").strip().upper())
+    return "" if (not clean or clean == "REVISAR") else clean
+
+
+def _strip_reason_parts(motivo: str, drop_substrings: tuple) -> list:
+    parts = [p.strip() for p in str(motivo or "").split(";") if p.strip()]
+    out = []
+    for p in parts:
+        low = p.lower()
+        if any(sub in low for sub in drop_substrings):
+            continue
+        out.append(p)
+    return out
 
 
 def summarize_invoices_303(invoices: list) -> dict:
     """
-    Calcula el resumen unificado de un lote de facturas aplicando classify_invoice_303 a cada una.
+    Calcula el resumen unificado de un lote de facturas aplicando classify_invoice_303 a cada una,
+    emparejando 1-a-1 abonos/rectificativas con su factura original cuando el cruce es exacto
+    (mismo NIF emisor, factura_corregida_ref == num_factura y mismos |base|, |IVA| y |total| <= 0,01 €).
     Las casillas 28 y 29 suman EXCLUSIVAMENTE las facturas con clasificacion_303 == 'Incluida 28/29'.
     """
+    # Paso 1: limpiar campos calculados/forjados previos y clasificar cada fila individualmente
+    for inv in invoices:
+        for forged_key in (
+            "incluida_303", "clasificacion_303", "motivo_fiscal", "es_abono",
+            "emparejada_neto_cero", "emparejada_negativa", "par_tipo", "par_ref",
+        ):
+            inv.pop(forged_key, None)
+        apply_classification_to_invoice(inv)
+        inv["emparejada_neto_cero"] = False
+        inv["emparejada_negativa"] = False
+        inv["par_tipo"] = ""
+        inv["par_ref"] = ""
+
+    # Paso 2: emparejamiento estricto 1-a-1 abono/rectificativa <-> factura original dentro del mismo lote
+    used_original_indices = set()
+    paired_unsigned_count = 0
+    paired_negative_count = 0
+    paired_details = []
+
+    for ab_idx, ab_inv in enumerate(invoices):
+        if not ab_inv.get("es_abono"):
+            continue
+        ab_nif = _norm_party_id(ab_inv.get("nif"))
+        ab_ref = _norm_invoice_ref(ab_inv.get("factura_corregida_ref"))
+        if not ab_nif or not ab_ref:
+            continue
+
+        ab_b = float(ab_inv.get("base_imponible", 0.0) or 0.0)
+        ab_iva = float(ab_inv.get("cuota_iva", 0.0) or 0.0)
+        ab_tot = float(ab_inv.get("total", 0.0) or 0.0)
+
+        match_orig_idx = None
+        for orig_idx, orig_inv in enumerate(invoices):
+            if orig_idx == ab_idx or orig_idx in used_original_indices:
+                continue
+            if orig_inv.get("es_abono"):
+                continue
+            orig_nif = _norm_party_id(orig_inv.get("nif"))
+            orig_num = _norm_invoice_ref(orig_inv.get("num_factura"))
+            if not orig_nif or not orig_num:
+                continue
+            if orig_nif != ab_nif or orig_num != ab_ref:
+                continue
+
+            orig_b = float(orig_inv.get("base_imponible", 0.0) or 0.0)
+            orig_iva = float(orig_inv.get("cuota_iva", 0.0) or 0.0)
+            orig_tot = float(orig_inv.get("total", 0.0) or 0.0)
+            if (
+                abs(abs(orig_b) - abs(ab_b)) <= PAIRING_TOLERANCE_EUR
+                and abs(abs(orig_iva) - abs(ab_iva)) <= PAIRING_TOLERANCE_EUR
+                and abs(abs(orig_tot) - abs(ab_tot)) <= PAIRING_TOLERANCE_EUR
+            ):
+                match_orig_idx = orig_idx
+                break
+
+        if match_orig_idx is None:
+            continue
+
+        used_original_indices.add(match_orig_idx)
+        orig_inv = invoices[match_orig_idx]
+        q_orig = _extract_quarter_label(orig_inv.get("fecha", ""))
+        q_ab = _extract_quarter_label(ab_inv.get("fecha", ""))
+        cross_q_str = f"{q_orig} y {q_ab}" if (q_orig and q_ab and q_orig != q_ab) else ""
+        cross_q_suffix = f" — emparejado entre {cross_q_str}" if cross_q_str else ""
+
+        orig_num_disp = str(orig_inv.get("num_factura", "") or "").strip()
+        ab_num_disp = str(ab_inv.get("num_factura", "") or "").strip()
+        ab_is_unsigned_pos = (ab_b >= 0 and ab_iva >= 0 and ab_tot >= 0)
+
+        # Ambas filas emparejadas quedan en REVISAR fiscalidad (nunca inflan 28/29)
+        orig_inv["incluida_303"] = False
+        orig_inv["clasificacion_303"] = STATUS_REVIEW
+        ab_inv["incluida_303"] = False
+        ab_inv["clasificacion_303"] = STATUS_REVIEW
+        orig_inv["par_ref"] = ab_num_disp
+        ab_inv["par_ref"] = orig_num_disp
+
+        orig_rest = _strip_reason_parts(
+            orig_inv.get("motivo_fiscal", ""),
+            ("operación interior corriente con iva español",),
+        )
+        ab_rest = _strip_reason_parts(
+            ab_inv.get("motivo_fiscal", ""),
+            (CREDIT_NOTE_REASON_TAG.lower(), "sin signo negativo"),
+        )
+
+        if ab_is_unsigned_pos:
+            paired_unsigned_count += 1
+            orig_inv["emparejada_neto_cero"] = True
+            ab_inv["emparejada_neto_cero"] = True
+            orig_inv["par_tipo"] = "unsigned_net_zero"
+            ab_inv["par_tipo"] = "unsigned_net_zero"
+            orig_head = f"{PAIRED_NET_ZERO_TAG} (anulada por abono {ab_num_disp}{cross_q_suffix})"
+            ab_head = f"{PAIRED_NET_ZERO_TAG} (anula factura {orig_num_disp}{cross_q_suffix})"
+        else:
+            paired_negative_count += 1
+            orig_inv["emparejada_negativa"] = True
+            ab_inv["emparejada_negativa"] = True
+            orig_inv["par_tipo"] = "negative_already_netted"
+            ab_inv["par_tipo"] = "negative_already_netted"
+            orig_head = f"Anulada por abono {ab_num_disp} — {PAIRED_NEG_ALREADY_NETTED_TAG}{cross_q_suffix}"
+            ab_head = f"Anula factura {orig_num_disp} — {PAIRED_NEG_ALREADY_NETTED_TAG}{cross_q_suffix}"
+
+        orig_inv["motivo_fiscal"] = "; ".join([orig_head] + orig_rest)
+        ab_inv["motivo_fiscal"] = "; ".join([ab_head] + ab_rest)
+        paired_details.append({
+            "orig_num": orig_num_disp,
+            "abono_num": ab_num_disp,
+            "cross_quarters": cross_q_str,
+            "type": orig_inv["par_tipo"],
+        })
+
+    # Paso 3: calcular totales unificados (sin doble resta y 100 % idénticos a las fórmulas Excel)
     by_vat_included = {
         21: {"base": 0.0, "cuota": 0.0},
         10: {"base": 0.0, "cuota": 0.0},
@@ -455,34 +625,54 @@ def summarize_invoices_303(invoices: list) -> dict:
     abonos_abs_total = 0.0
     abonos_positive_base = 0.0
     abonos_positive_iva = 0.0
+    abonos_positive_total = 0.0
+    abonos_negative_count = 0
     abonos_signed_base = 0.0
     abonos_signed_iva = 0.0
-    total_base_all = 0.0
-    total_iva_all = 0.0
-    total_irpf_all = 0.0
+    total_base_safe = 0.0
+    total_iva_safe = 0.0
+    total_irpf_safe = 0.0
     total_base_irpf = 0.0
-    total_gross_all = 0.0
+    total_gross_safe = 0.0
+    excluded_base_safe = 0.0
+    excluded_iva_safe = 0.0
+    excluded_gross_safe = 0.0
     included_count = 0
     excluded_rows = []
+    quarters_seen = []
 
     for idx, inv in enumerate(invoices, start=1):
-        # Ignorar siempre cualquier clasificación manipulada enviada por el cliente
-        for forged_key in ("incluida_303", "clasificacion_303", "motivo_fiscal", "es_abono"):
-            inv.pop(forged_key, None)
-
-        apply_classification_to_invoice(inv)
         b = float(inv.get("base_imponible", 0.0) or 0.0)
-        t_iva = int(round(float(inv.get("tipo_iva", 0) or 0)))
+        raw_t = inv.get("tipo_iva", 0)
+        t_iva = 0 if str(raw_t).strip().lower() == "mixto" else int(round(float(raw_t or 0)))
         c_iva = float(inv.get("cuota_iva", 0.0) or 0.0)
         c_irpf = float(inv.get("cuota_irpf", 0.0) or 0.0)
         tot = float(inv.get("total", 0.0) or 0.0)
 
-        total_base_all += b
-        total_iva_all += c_iva
-        total_irpf_all += c_irpf
-        if c_irpf != 0 or float(inv.get("tipo_irpf", 0) or 0) > 0:
-            total_base_irpf += b
-        total_gross_all += tot
+        is_paired_net_zero = bool(inv.get("emparejada_neto_cero"))
+        is_paired_neg = bool(inv.get("emparejada_negativa"))
+        is_unpaired_unsigned_abono = (
+            bool(inv.get("es_abono"))
+            and (not is_paired_net_zero)
+            and (not is_paired_neg)
+            and (b >= 0 and c_iva >= 0 and tot >= 0)
+            and ("sin signo negativo" in str(inv.get("motivo_fiscal", "")).lower())
+        )
+        is_unpaired_abono = bool(inv.get("es_abono")) and (not is_paired_net_zero) and (not is_paired_neg)
+
+        q_lbl = _extract_quarter_label(inv.get("fecha", ""))
+        if q_lbl and q_lbl not in quarters_seen:
+            quarters_seen.append(q_lbl)
+
+        # Excluir filas "Emparejado neto 0" (pares con abono en positivo) y abonos sin signo no emparejados.
+        # Los abonos negativos (emparejados o no) ya restan por su propio signo (sin doble resta).
+        if not is_paired_net_zero and not is_unpaired_unsigned_abono:
+            total_base_safe += b
+            total_iva_safe += c_iva
+            total_irpf_safe += c_irpf
+            total_gross_safe += tot
+            if c_irpf != 0 or float(inv.get("tipo_irpf", 0) or 0) > 0:
+                total_base_irpf += b
 
         if inv["incluida_303"]:
             included_count += 1
@@ -494,31 +684,57 @@ def summarize_invoices_303(invoices: list) -> dict:
         else:
             excluded_base += b
             excluded_iva += c_iva
-            if inv.get("es_abono"):
+            if not is_paired_net_zero and not is_unpaired_unsigned_abono:
+                excluded_base_safe += b
+                excluded_iva_safe += c_iva
+                excluded_gross_safe += tot
+            if is_unpaired_abono:
                 abonos_count += 1
                 abonos_abs_base += abs(b)
                 abonos_abs_iva += abs(c_iva)
                 abonos_abs_total += abs(tot)
                 abonos_signed_base += b
                 abonos_signed_iva += c_iva
-                if b >= 0 and c_iva >= 0 and tot >= 0:
+                if is_unpaired_unsigned_abono:
                     abonos_positive_count += 1
                     abonos_positive_base += b
                     abonos_positive_iva += c_iva
+                    abonos_positive_total += tot
+                else:
+                    abonos_negative_count += 1
             excluded_rows.append({
                 "orden": idx,
                 "fecha": inv.get("fecha", ""),
                 "num_factura": inv.get("num_factura", ""),
+                "factura_corregida_ref": inv.get("factura_corregida_ref", ""),
                 "nif": inv.get("nif", ""),
                 "proveedor": inv.get("proveedor", ""),
                 "base_imponible": round(b, 2),
-                "tipo_iva": t_iva,
+                "tipo_iva": "Mixto" if inv.get("es_iva_mixto") else t_iva,
+                "es_iva_mixto": bool(inv.get("es_iva_mixto")),
                 "cuota_iva": round(c_iva, 2),
                 "total": round(tot, 2),
                 "clasificacion_303": inv["clasificacion_303"],
                 "motivo_fiscal": inv["motivo_fiscal"],
                 "es_abono": bool(inv.get("es_abono")),
+                "emparejada_neto_cero": is_paired_net_zero,
+                "emparejada_negativa": is_paired_neg,
             })
+
+    quarters_sorted = sorted(quarters_seen, key=lambda q: (q.split()[1], q.split()[0]))
+    multi_quarter_warning = (
+        f"Lote con varios trimestres mezclados ({', '.join(quarters_sorted)}): separa las facturas por trimestre antes de presentar."
+        if len(quarters_sorted) > 1
+        else ""
+    )
+    paired_total_count = paired_unsigned_count + paired_negative_count
+    paired_note = ""
+    if paired_total_count > 0:
+        lbl = "1 abono emparejado con su factura (neto 0,00 €)" if paired_total_count == 1 else f"{paired_total_count} abonos emparejados con sus facturas (neto 0,00 €)"
+        cross_qs = [d["cross_quarters"] for d in paired_details if d.get("cross_quarters")]
+        if cross_qs:
+            lbl += f" — entre {', '.join(dict.fromkeys(cross_qs))}"
+        paired_note = lbl
 
     return {
         "base_28": round(base_28, 2),
@@ -529,22 +745,35 @@ def summarize_invoices_303(invoices: list) -> dict:
         },
         "included_count": included_count,
         "excluded_count": len(excluded_rows),
-        "excluded_base": round(excluded_base, 2),
-        "excluded_iva": round(excluded_iva, 2),
+        "excluded_base": round(excluded_base_safe, 2),
+        "excluded_iva": round(excluded_iva_safe, 2),
+        "excluded_base_safe": round(excluded_base_safe, 2),
+        "excluded_iva_safe": round(excluded_iva_safe, 2),
+        "excluded_gross_safe": round(excluded_gross_safe, 2),
         "abonos_count": abonos_count,
         "abonos_positive_count": abonos_positive_count,
+        "abonos_negative_count": abonos_negative_count,
         "abonos_base": round(abonos_abs_base, 2),
         "abonos_iva": round(abonos_abs_iva, 2),
         "abonos_total": round(abonos_abs_total, 2),
         "abonos_positive_base": round(abonos_positive_base, 2),
         "abonos_positive_iva": round(abonos_positive_iva, 2),
+        "abonos_positive_total": round(abonos_positive_total, 2),
         "abonos_signed_base": round(abonos_signed_base, 2),
         "abonos_signed_iva": round(abonos_signed_iva, 2),
         "abonos_warning": CREDIT_NOTE_WARNING_TEXT if abonos_count > 0 else "",
+        "paired_count": paired_total_count,
+        "paired_unsigned_count": paired_unsigned_count,
+        "paired_negative_count": paired_negative_count,
+        "paired_details": paired_details,
+        "paired_note": paired_note,
+        "quarters_present": quarters_sorted,
+        "multi_quarter_warning": multi_quarter_warning,
         "excluded_rows": excluded_rows,
-        "total_base_all": round(total_base_all, 2),
-        "total_iva_all": round(total_iva_all, 2),
-        "total_irpf_all": round(total_irpf_all, 2),
+        "base_gastos_130": round(total_base_safe, 2),
+        "total_base_all": round(total_base_safe, 2),
+        "total_iva_all": round(total_iva_safe, 2),
+        "total_irpf_all": round(total_irpf_safe, 2),
         "total_base_irpf": round(total_base_irpf, 2),
-        "total_gross_all": round(total_gross_all, 2),
+        "total_gross_all": round(total_gross_safe, 2),
     }
