@@ -29,6 +29,7 @@ ALLOWED_FISCAL_SIGNALS = frozenset({
     "exenta_o_no_sujeta",
     "abono_rectificativa",
     "multi_vat",
+    "mixed_vat_no_sujeto",
 })
 
 # NIF/CIF español válido (persona jurídica, física DNI o NIE; opcionalmente con prefijo ES)
@@ -99,8 +100,18 @@ IMPORT_DUA_RE = re.compile(
 )
 
 EXEMPT_TEXT_RE = re.compile(
-    r"(?:\b(?:exent[ao]\s+de\s+iva|operaci[óo]n\s+exenta|no\s+sujet[ao]\s+a\s+iva|operaci[óo]n\s+no\s+sujeta)\b|"
+    r"(?:\b(?:exent[ao]\s+de\s+iva|operaci[óo]n\s+exenta|no\s+sujet[ao](?:\s+a\s+iva|\s*:)?|operaci[óo]n\s+no\s+sujeta)\b|"
     r"\b(?:iva|i\.v\.a\.|vat)\s*\(?\s*0(?:[.,]00)?\s*%|\b0(?:[.,]00)?\s*%\s*(?:iva|i\.v\.a\.|vat)\b)",
+    re.IGNORECASE,
+)
+
+POSITIVE_SPANISH_VAT_TEXT_RE = re.compile(
+    r"(?:\b(?:21|10|4)(?:[.,]00)?\s*%|\biva\s*(?:21|10|4)\b)",
+    re.IGNORECASE,
+)
+
+NO_SUJETO_OR_EXENTA_LINE_RE = re.compile(
+    r"\b(?:no\s+sujet[ao]|operaci[óo]n\s+no\s+sujeta|exent[ao]\s+de\s+iva|operaci[óo]n\s+exenta)\b",
     re.IGNORECASE,
 )
 
@@ -218,6 +229,8 @@ def detect_pdf_fiscal_signals(emitter_text: str, full_text: str) -> list:
         signals.append("importacion_dua")
     if EXEMPT_TEXT_RE.search(full):
         signals.append("exenta_o_no_sujeta")
+    if POSITIVE_SPANISH_VAT_TEXT_RE.search(full) and NO_SUJETO_OR_EXENTA_LINE_RE.search(full):
+        signals.append("mixed_vat_no_sujeto")
     if CREDIT_NOTE_TEXT_RE.search(full):
         signals.append("abono_rectificativa")
     if len(detect_multiple_vat_rates(full)) >= 2:
@@ -341,10 +354,13 @@ def classify_invoice_303(inv: dict, raw_text: str = "") -> dict:
     if "importacion_dua" in signals or IMPORT_DUA_RE.search(live_all_text):
         _add("Importación / DUA")
 
-    # 6. Varios tipos de IVA en la misma factura (21 %, 10 %, 4 % simultáneos)
+    # 6. Varios tipos de IVA o factura mixta (parte con IVA + parte no sujeta/exenta)
     is_multi_vat = ("multi_vat" in signals) or (len(detect_multiple_vat_rates(live_all_text)) >= 2)
     if is_multi_vat:
         _add("Varios tipos de IVA en la misma factura (desglose manual)")
+    is_mixed_no_sujeto = "mixed_vat_no_sujeto" in signals
+    if is_mixed_no_sujeto:
+        _add("Factura mixta (parte con IVA y parte no sujeta/exenta — desglose manual)")
 
     # 7. Posible bien de inversión: SOLO por umbral de base imponible >= INVESTMENT_GOOD_THRESHOLD_EUR
     # (palabras clave como 'furgoneta', 'maquinaria' o 'vehículo' bajo umbral NO disparan bien de inversión)
@@ -367,7 +383,7 @@ def classify_invoice_303(inv: dict, raw_text: str = "") -> dict:
         _add("Fecha en REVISAR")
 
     # 10. IVA español explícito y positivo de tipo corriente (21 %, 10 % o 4 %)
-    if not is_multi_vat:
+    if not is_multi_vat and not (is_mixed_no_sujeto and abs(cuota_iva) > 0):
         if es_abono and has_negative_amount:
             # En abonos negativos con IVA corriente negativo no añadimos falsos avisos de "IVA 0%"
             if tipo_iva not in SPANISH_CURRENT_VAT_RATES and tipo_iva != 0:
@@ -387,7 +403,7 @@ def classify_invoice_303(inv: dict, raw_text: str = "") -> dict:
         expected_total = round(base + cuota_iva - cuota_irpf, 2)
         if abs(expected_total - total) > ARITHMETIC_TOLERANCE_EUR:
             _add(f"Descuadre aritmético (base+IVA-IRPF={expected_total:.2f} != total={total:.2f})")
-        if not is_multi_vat and tipo_iva in SPANISH_CURRENT_VAT_RATES:
+        if not is_multi_vat and not is_mixed_no_sujeto and tipo_iva in SPANISH_CURRENT_VAT_RATES:
             expected_iva = round(base * (tipo_iva / 100.0), 2)
             if abs(expected_iva - cuota_iva) > ARITHMETIC_TOLERANCE_EUR:
                 _add(f"Descuadre en cuota IVA ({cuota_iva:.2f} != {expected_iva:.2f})")
@@ -433,9 +449,14 @@ def summarize_invoices_303(invoices: list) -> dict:
     excluded_base = 0.0
     excluded_iva = 0.0
     abonos_count = 0
-    abonos_base = 0.0
-    abonos_iva = 0.0
-    abonos_total = 0.0
+    abonos_positive_count = 0
+    abonos_abs_base = 0.0
+    abonos_abs_iva = 0.0
+    abonos_abs_total = 0.0
+    abonos_positive_base = 0.0
+    abonos_positive_iva = 0.0
+    abonos_signed_base = 0.0
+    abonos_signed_iva = 0.0
     total_base_all = 0.0
     total_iva_all = 0.0
     total_irpf_all = 0.0
@@ -475,9 +496,15 @@ def summarize_invoices_303(invoices: list) -> dict:
             excluded_iva += c_iva
             if inv.get("es_abono"):
                 abonos_count += 1
-                abonos_base += b
-                abonos_iva += c_iva
-                abonos_total += tot
+                abonos_abs_base += abs(b)
+                abonos_abs_iva += abs(c_iva)
+                abonos_abs_total += abs(tot)
+                abonos_signed_base += b
+                abonos_signed_iva += c_iva
+                if b >= 0 and c_iva >= 0 and tot >= 0:
+                    abonos_positive_count += 1
+                    abonos_positive_base += b
+                    abonos_positive_iva += c_iva
             excluded_rows.append({
                 "orden": idx,
                 "fecha": inv.get("fecha", ""),
@@ -505,9 +532,14 @@ def summarize_invoices_303(invoices: list) -> dict:
         "excluded_base": round(excluded_base, 2),
         "excluded_iva": round(excluded_iva, 2),
         "abonos_count": abonos_count,
-        "abonos_base": round(abonos_base, 2),
-        "abonos_iva": round(abonos_iva, 2),
-        "abonos_total": round(abonos_total, 2),
+        "abonos_positive_count": abonos_positive_count,
+        "abonos_base": round(abonos_abs_base, 2),
+        "abonos_iva": round(abonos_abs_iva, 2),
+        "abonos_total": round(abonos_abs_total, 2),
+        "abonos_positive_base": round(abonos_positive_base, 2),
+        "abonos_positive_iva": round(abonos_positive_iva, 2),
+        "abonos_signed_base": round(abonos_signed_base, 2),
+        "abonos_signed_iva": round(abonos_signed_iva, 2),
         "abonos_warning": CREDIT_NOTE_WARNING_TEXT if abonos_count > 0 else "",
         "excluded_rows": excluded_rows,
         "total_base_all": round(total_base_all, 2),

@@ -425,83 +425,105 @@ def build_aeat_xlsx(invoices: list, is_free_sample: bool = False) -> bytes:
         + "</row>"
     )
 
-    # Fila 10: Aviso dinámico de abonos / rectificativas excluidos (IF/COUNTIFS/SUMIFS en inglés, celdas numéricas separadas sin TEXT())
+    # Fila 10: Aviso dinámico de abonos / rectificativas excluidos en VALOR ABSOLUTO (sin neteo, sin CSE y sin TEXT())
     abono_crit = f'*{CREDIT_NOTE_REASON_TAG}*'
     f_abono_cnt = f'COUNTIFS({rng_n},"{STATUS_REVIEW}",{rng_o},"{abono_crit}")'
     f_abono_msg = f'IF({f_abono_cnt}>0,"{CREDIT_NOTE_WARNING_TEXT}","Sin abonos ni rectificativas excluidos")'
-    f_abono_base = f'SUMIFS({rng_h},{rng_n},"{STATUS_REVIEW}",{rng_o},"{abono_crit}")'
-    f_abono_iva = f'SUMIFS({rng_j},{rng_n},"{STATUS_REVIEW}",{rng_o},"{abono_crit}")'
+    f_abono_base_abs = (
+        f'-SUMIFS({rng_h},{rng_n},"{STATUS_REVIEW}",{rng_o},"{abono_crit}",{rng_h},"<0")'
+        f'+SUMIFS({rng_h},{rng_n},"{STATUS_REVIEW}",{rng_o},"{abono_crit}",{rng_h},">=0")'
+    )
+    f_abono_iva_abs = (
+        f'-SUMIFS({rng_j},{rng_n},"{STATUS_REVIEW}",{rng_o},"{abono_crit}",{rng_j},"<0")'
+        f'+SUMIFS({rng_j},{rng_n},"{STATUS_REVIEW}",{rng_o},"{abono_crit}",{rng_j},">=0")'
+    )
     has_abonos = summary["abonos_count"] > 0
     abono_cached_msg = CREDIT_NOTE_WARNING_TEXT if has_abonos else "Sin abonos ni rectificativas excluidos"
     s2.append(
         '<row r="10" ht="24" customHeight="1">'
-        + cell_str(10, 1, "ABONOS EXCLUIDOS (303)", style=10 if has_abonos else 5)
+        + cell_str(10, 1, "ABONOS EXCLUIDOS (|valor abs.|)", style=10 if has_abonos else 5)
         + cell_formula_str(10, 2, f_abono_msg, abono_cached_msg, style=11 if has_abonos else 4)
         + cell_formula_int(10, 3, f_abono_cnt, summary["abonos_count"], style=13)
-        + cell_formula(10, 4, f_abono_base, summary["abonos_base"], style=6)
-        + cell_formula(10, 5, f_abono_iva, summary["abonos_iva"], style=6)
+        + cell_formula(10, 4, f_abono_base_abs, summary["abonos_base"], style=6)
+        + cell_formula(10, 5, f_abono_iva_abs, summary["abonos_iva"], style=6)
         + "</row>"
     )
 
-    # Fila 11: Modelo 130 IRPF: solo suma de base de gastos del trimestre (SIN aplicar 20% aislado)
+    # Fila 11: Conteo e importe aparte de abonos/rectificativas sin signo negativo (detectados por texto en positivo)
+    unsigned_crit = "*sin signo negativo*"
+    f_uns_cnt = f'COUNTIFS({rng_n},"{STATUS_REVIEW}",{rng_o},"{unsigned_crit}")'
+    f_uns_base = f'SUMIFS({rng_h},{rng_n},"{STATUS_REVIEW}",{rng_o},"{unsigned_crit}")'
+    f_uns_iva = f'SUMIFS({rng_j},{rng_n},"{STATUS_REVIEW}",{rng_o},"{unsigned_crit}")'
+    has_uns = summary["abonos_positive_count"] > 0
     s2.append(
-        '<row r="11" ht="24" customHeight="1">'
-        + cell_str(11, 1, "MODELO 130 (IRPF)", style=8)
-        + cell_str(11, 2, "Base de gastos del trimestre (para trasladar al Modelo 130)", style=8)
-        + cell_str(11, 3, "Gastos trimestre", style=8)
-        + cell_formula(11, 4, f"{s1_ref}!H{tot_row}", total_base, style=9)
-        + cell_str(11, 5, "Ver nota 130", style=8)
+        '<row r="11" ht="22" customHeight="1">'
+        + cell_str(11, 1, "Abonos sin signo negativo", style=10 if has_uns else 5)
+        + cell_str(11, 2, "Abonos/rectificativas en positivo (revisar signo; sumados en valor absoluto en fila 10)", style=11 if has_uns else 4)
+        + cell_formula_int(11, 3, f_uns_cnt, summary["abonos_positive_count"], style=15)
+        + cell_formula(11, 4, f_uns_base, summary["abonos_positive_base"], style=6)
+        + cell_formula(11, 5, f_uns_iva, summary["abonos_positive_iva"], style=6)
         + "</row>"
     )
-    # Fila 12: Nota obligatoria Modelo 130 acumulado
+
+    # Fila 12: Modelo 130 IRPF: solo suma de base de gastos del trimestre (SIN aplicar 20% aislado)
     s2.append(
-        '<row r="12" ht="30" customHeight="1">'
-        + cell_str(12, 1, "NOTA MODELO 130: El Modelo 130 es acumulado desde el 1 de enero: hay que combinar ingresos y gastos de todos los trimestres acumulados, pagos previos y retenciones.", style=11)
-        + "".join(cell_str(12, c, "", style=11) for c in range(2, 6))
+        '<row r="12" ht="24" customHeight="1">'
+        + cell_str(12, 1, "MODELO 130 (IRPF)", style=8)
+        + cell_str(12, 2, "Base de gastos del trimestre (para trasladar al Modelo 130)", style=8)
+        + cell_str(12, 3, "Gastos trimestre", style=8)
+        + cell_formula(12, 4, f"{s1_ref}!H{tot_row}", total_base, style=9)
+        + cell_str(12, 5, "Ver nota 130", style=8)
         + "</row>"
     )
-    # Fila 13: Retenciones IRPF (Modelo 111 profesionales o Modelo 115 alquileres)
+    # Fila 13: Nota obligatoria Modelo 130 acumulado
+    s2.append(
+        '<row r="13" ht="30" customHeight="1">'
+        + cell_str(13, 1, "NOTA MODELO 130: El Modelo 130 es acumulado desde el 1 de enero: hay que combinar ingresos y gastos de todos los trimestres acumulados, pagos previos y retenciones.", style=11)
+        + "".join(cell_str(13, c, "", style=11) for c in range(2, 6))
+        + "</row>"
+    )
+    # Fila 14: Retenciones IRPF (Modelo 111 profesionales o Modelo 115 alquileres)
     f_base_irpf = f'SUMIF({rng_k},">0",{rng_h})'
     s2.append(
-        '<row r="13" ht="24" customHeight="1">'
-        + cell_str(13, 1, "RETENCIONES IRPF", style=8)
-        + cell_str(13, 2, "Retenciones de IRPF practicadas (revisar Modelo 111 o Modelo 115)", style=8)
-        + cell_str(13, 3, "Mod. 111 / 115", style=8)
-        + cell_formula(13, 4, f_base_irpf, total_base_irpf, style=9)
-        + cell_formula(13, 5, f"{s1_ref}!L{tot_row}", total_irpf, style=9)
+        '<row r="14" ht="24" customHeight="1">'
+        + cell_str(14, 1, "RETENCIONES IRPF", style=8)
+        + cell_str(14, 2, "Retenciones de IRPF practicadas (revisar Modelo 111 o Modelo 115)", style=8)
+        + cell_str(14, 3, "Mod. 111 / 115", style=8)
+        + cell_formula(14, 4, f_base_irpf, total_base_irpf, style=9)
+        + cell_formula(14, 5, f"{s1_ref}!L{tot_row}", total_irpf, style=9)
         + "</row>"
     )
-    # Fila 14: Nota obligatoria retenciones 111 vs 115
-    s2.append(
-        '<row r="14" ht="28" customHeight="1">'
-        + cell_str(14, 1, "NOTA RETENCIONES IRPF: Revisa si cada retención corresponde al Modelo 111 (profesionales) o al Modelo 115 (alquileres de inmuebles).", style=11)
-        + "".join(cell_str(14, c, "", style=11) for c in range(2, 6))
-        + "</row>"
-    )
-    # Fila 15: Nota orientativa y cuentas contables
+    # Fila 15: Nota obligatoria retenciones 111 vs 115
     s2.append(
         '<row r="15" ht="28" customHeight="1">'
-        + cell_str(15, 1, "NOTA GENERAL: Resumen orientativo para revisión; no es un modelo oficial ni asesoramiento fiscal. Revisa las cuentas 621–629 y la pestaña '3. REVISAR fiscalidad' antes de contabilizar o presentar.", style=2)
-        + "".join(cell_str(15, c, "", style=2) for c in range(2, 6))
+        + cell_str(15, 1, "NOTA RETENCIONES IRPF: Revisa si cada retención corresponde al Modelo 111 (profesionales) o al Modelo 115 (alquileres de inmuebles).", style=11)
+        + "".join(cell_str(15, c, "", style=11) for c in range(2, 6))
+        + "</row>"
+    )
+    # Fila 16: Nota orientativa y cuentas contables
+    s2.append(
+        '<row r="16" ht="28" customHeight="1">'
+        + cell_str(16, 1, "NOTA GENERAL: Resumen orientativo para revisión; no es un modelo oficial ni asesoramiento fiscal. Revisa las cuentas 621–629 y la pestaña '3. REVISAR fiscalidad' antes de contabilizar o presentar.", style=2)
+        + "".join(cell_str(16, c, "", style=2) for c in range(2, 6))
         + "</row>"
     )
 
     s2_merges = [
         '<mergeCell ref="A1:E1"/>',
         '<mergeCell ref="A2:E2"/>',
-        '<mergeCell ref="A12:E12"/>',
-        '<mergeCell ref="A14:E14"/>',
+        '<mergeCell ref="A13:E13"/>',
         '<mergeCell ref="A15:E15"/>',
+        '<mergeCell ref="A16:E16"/>',
     ]
     if is_free_sample:
         notice_s2 = "VERSIÓN GRATUITA (MÁX. 3 FACTURAS) · Desbloquea el trimestre completo en https://verifast.es"
         s2.append(
-            '<row r="17" ht="24" customHeight="1">'
-            + cell_str(17, 1, notice_s2, style=1)
-            + "".join(cell_str(17, c, "", style=1) for c in range(2, 6))
+            '<row r="18" ht="24" customHeight="1">'
+            + cell_str(18, 1, notice_s2, style=1)
+            + "".join(cell_str(18, c, "", style=1) for c in range(2, 6))
             + "</row>"
         )
-        s2_merges.append('<mergeCell ref="A17:E17"/>')
+        s2_merges.append('<mergeCell ref="A18:E18"/>')
 
     sheet2_xml = f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
@@ -622,10 +644,11 @@ def build_aeat_xlsx(invoices: list, is_free_sample: bool = False) -> bytes:
 
     styles_xml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <numFmts count="3">
+  <numFmts count="4">
     <numFmt numFmtId="164" formatCode="#,##0.00 &quot;€&quot;"/>
     <numFmt numFmtId="165" formatCode="0 &quot;abono(s)&quot;"/>
     <numFmt numFmtId="166" formatCode="0 &quot;facturas&quot;"/>
+    <numFmt numFmtId="167" formatCode="0 &quot;sin signo -&quot;"/>
   </numFmts>
   <fonts count="6">
     <font><sz val="10"/><color rgb="FF0F172A"/><name val="Calibri"/></font>
@@ -662,7 +685,7 @@ def build_aeat_xlsx(invoices: list, is_free_sample: bool = False) -> bytes:
   <cellStyleXfs count="1">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>
   </cellStyleXfs>
-  <cellXfs count="15">
+  <cellXfs count="16">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
     <xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1">
       <alignment vertical="center" indent="1"/>
@@ -704,6 +727,9 @@ def build_aeat_xlsx(invoices: list, is_free_sample: bool = False) -> bytes:
       <alignment horizontal="center" vertical="center"/>
     </xf>
     <xf numFmtId="166" fontId="4" fillId="4" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1">
+      <alignment horizontal="center" vertical="center"/>
+    </xf>
+    <xf numFmtId="167" fontId="5" fillId="6" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1">
       <alignment horizontal="center" vertical="center"/>
     </xf>
   </cellXfs>

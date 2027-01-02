@@ -234,9 +234,9 @@ def run_all_tests():
     pro_headers = {"Cookie": f"vf_session={pro_token}", "X-Forwarded-For": "10.99.0.1"}
 
     try:
-        # === 0. /api/health == v5.3.3 ===
+        # === 0. /api/health == v5.3.4 ===
         st_h, h_data = _http_json(opener, f"{base_url}/api/health", method="GET")
-        assert st_h == 200 and "v5.3.3" in h_data.get("service", ""), f"Health inesperado: {h_data}"
+        assert st_h == 200 and "v5.3.4" in h_data.get("service", ""), f"Health inesperado: {h_data}"
         print(f"[OK] /api/health -> {h_data['service']}")
 
         # === 1. EXTRACCIÓN REAL VÍA /api/extract-pdf + VERIFICACIÓN INDIVIDUAL ===
@@ -347,22 +347,25 @@ def run_all_tests():
 
         # === 3. EXPORTAR EXCEL DEL LOTE MIXTO Y VALIDAR CON OPENPYXL ===
         # Esperado en 28/29: SOLO casos 1 (100/21), 2 (200/20), 3 (50/2), 4 (200/42), 5 (150/31.50)
-        # Base 28 = 700.00 €, IVA 29 = 116.50 € (5 incluidas, 14 excluidas, 2 abonos: Base -20.00 €, IVA -4.20 €)
+        # Base 28 = 700.00 €, IVA 29 = 116.50 € (5 incluidas, 14 excluidas)
+        # Abonos en VALOR ABSOLUTO (sin neteo): |-100.00| + |80.00| = 180.00 €; |-21.00| + |16.80| = 37.80 € (1 sin signo negativo)
         expected_base_28 = 700.00
         expected_iva_29 = 116.50
         expected_inc = 5
         expected_exc = len(reclassified) - expected_inc
         expected_abonos_cnt = 2
-        expected_abonos_base = -20.00  # -100.00 + 80.00
-        expected_abonos_iva = -4.20    # -21.00 + 16.80
+        expected_abonos_base_abs = 180.00  # |-100.00| + |80.00|
+        expected_abonos_iva_abs = 37.80    # |-21.00| + |16.80|
+        expected_abonos_pos_cnt = 1
 
         assert api_summary["base_28"] == expected_base_28, f"API base_28={api_summary['base_28']}"
         assert api_summary["iva_29"] == expected_iva_29, f"API iva_29={api_summary['iva_29']}"
         assert api_summary["included_count"] == expected_inc
         assert api_summary["excluded_count"] == expected_exc
         assert api_summary["abonos_count"] == expected_abonos_cnt
-        assert api_summary["abonos_base"] == expected_abonos_base
-        assert api_summary["abonos_iva"] == expected_abonos_iva
+        assert api_summary["abonos_positive_count"] == expected_abonos_pos_cnt
+        assert api_summary["abonos_base"] == expected_abonos_base_abs, f"Esperado abs 180.00, obtenido {api_summary['abonos_base']}"
+        assert api_summary["abonos_iva"] == expected_abonos_iva_abs, f"Esperado abs 37.80, obtenido {api_summary['abonos_iva']}"
         assert api_summary["abonos_warning"] == CREDIT_NOTE_WARNING_TEXT
 
         st_exp, exp_data = _http_json(
@@ -414,8 +417,15 @@ def run_all_tests():
             f'"{CREDIT_NOTE_WARNING_TEXT}","Sin abonos ni rectificativas excluidos")'
         )
         assert ws2_f["C10"].value == f'=COUNTIFS({s1_rng}!$N$5:$N${end_row},"REVISAR fiscalidad",{s1_rng}!$O$5:$O${end_row},"*{CREDIT_NOTE_REASON_TAG}*")'
-        assert ws2_f["D10"].value == f'=SUMIFS({s1_rng}!$H$5:$H${end_row},{s1_rng}!$N$5:$N${end_row},"REVISAR fiscalidad",{s1_rng}!$O$5:$O${end_row},"*{CREDIT_NOTE_REASON_TAG}*")'
-        assert ws2_f["E10"].value == f'=SUMIFS({s1_rng}!$J$5:$J${end_row},{s1_rng}!$N$5:$N${end_row},"REVISAR fiscalidad",{s1_rng}!$O$5:$O${end_row},"*{CREDIT_NOTE_REASON_TAG}*")'
+        assert ws2_f["D10"].value == (
+            f'=-SUMIFS({s1_rng}!$H$5:$H${end_row},{s1_rng}!$N$5:$N${end_row},"REVISAR fiscalidad",{s1_rng}!$O$5:$O${end_row},"*{CREDIT_NOTE_REASON_TAG}*",{s1_rng}!$H$5:$H${end_row},"<0")'
+            f'+SUMIFS({s1_rng}!$H$5:$H${end_row},{s1_rng}!$N$5:$N${end_row},"REVISAR fiscalidad",{s1_rng}!$O$5:$O${end_row},"*{CREDIT_NOTE_REASON_TAG}*",{s1_rng}!$H$5:$H${end_row},">=0")'
+        )
+        assert ws2_f["E10"].value == (
+            f'=-SUMIFS({s1_rng}!$J$5:$J${end_row},{s1_rng}!$N$5:$N${end_row},"REVISAR fiscalidad",{s1_rng}!$O$5:$O${end_row},"*{CREDIT_NOTE_REASON_TAG}*",{s1_rng}!$J$5:$J${end_row},"<0")'
+            f'+SUMIFS({s1_rng}!$J$5:$J${end_row},{s1_rng}!$N$5:$N${end_row},"REVISAR fiscalidad",{s1_rng}!$O$5:$O${end_row},"*{CREDIT_NOTE_REASON_TAG}*",{s1_rng}!$J$5:$J${end_row},">=0")'
+        )
+        assert ws2_f["C11"].value == f'=COUNTIFS({s1_rng}!$N$5:$N${end_row},"REVISAR fiscalidad",{s1_rng}!$O$5:$O${end_row},"*sin signo negativo*")'
 
         # Verificar cero uso de TEXT( en Hoja 2 y cero citas de ley / BOE en Excel e index.html
         import re
@@ -429,10 +439,24 @@ def run_all_tests():
         assert not law_re.search(index_html), f"Cita legal prohibida en index.html: {law_re.search(index_html).group(0)}"
         assert CREDIT_NOTE_WARNING_TEXT in index_html
 
-        # Verificar valores cacheados vs evaluación independiente sobre Hoja 1
+        # Verificar valores cacheados vs evaluación independiente sobre Hoja 1 (abonos en valor absoluto)
         c_inc, ev_b28, ev_i29 = _eval_sheet1_sumifs_openpyxl(ws1_v, end_row, STATUS_INCLUDED)
         c_exc, ev_exb, ev_exi = _eval_sheet1_sumifs_openpyxl(ws1_v, end_row, STATUS_REVIEW)
-        c_ab, ev_abb, ev_abi = _eval_sheet1_sumifs_openpyxl(ws1_v, end_row, STATUS_REVIEW, motivo_substr=CREDIT_NOTE_REASON_TAG)
+        c_ab = 0
+        ev_abb_abs = 0.0
+        ev_abi_abs = 0.0
+        c_uns = 0
+        for r in range(5, end_row + 1):
+            st_r = ws1_v[f"N{r}"].value
+            mot_r = str(ws1_v[f"O{r}"].value or "")
+            if st_r == STATUS_REVIEW and CREDIT_NOTE_REASON_TAG.lower() in mot_r.lower():
+                c_ab += 1
+                ev_abb_abs += abs(float(ws1_v[f"H{r}"].value or 0.0))
+                ev_abi_abs += abs(float(ws1_v[f"J{r}"].value or 0.0))
+                if "sin signo negativo" in mot_r.lower():
+                    c_uns += 1
+        ev_abb_abs = round(ev_abb_abs, 2)
+        ev_abi_abs = round(ev_abi_abs, 2)
 
         assert ws2_v["C9"].value == c_inc == expected_inc
         assert ws2_v["D9"].value == ev_b28 == expected_base_28 == api_summary["base_28"]
@@ -442,8 +466,9 @@ def run_all_tests():
         assert ws2_v["E8"].value == ev_exi == api_summary["excluded_iva"]
         assert ws2_v["B10"].value == CREDIT_NOTE_WARNING_TEXT
         assert ws2_v["C10"].value == c_ab == expected_abonos_cnt
-        assert ws2_v["D10"].value == ev_abb == expected_abonos_base
-        assert ws2_v["E10"].value == ev_abi == expected_abonos_iva
+        assert ws2_v["D10"].value == ev_abb_abs == expected_abonos_base_abs
+        assert ws2_v["E10"].value == ev_abi_abs == expected_abonos_iva_abs
+        assert ws2_v["C11"].value == c_uns == expected_abonos_pos_cnt
 
         # Verificar nota en Hoja 3 sobre estado al exportar y recálculo de Hoja 2
         s3_note = str(ws3_v["A2"].value or "")
@@ -459,8 +484,9 @@ def run_all_tests():
         assert ws2_neg["D9"].value == 100.00 and ws2_neg["E9"].value == 21.00
         assert ws2_neg["B10"].value == CREDIT_NOTE_WARNING_TEXT
         assert ws2_neg["C10"].value == 1
-        assert ws2_neg["D10"].value == -100.00 and ws2_neg["E10"].value == -21.00
-        print("  [OK] Lote aislado (1 nacional +100 € + 1 abono -100 €): Casilla 28=100,00 € | Aviso activo | Base abonos=-100,00 € | IVA abonos=-21,00 €")
+        assert ws2_neg["D10"].value == 100.00 and ws2_neg["E10"].value == 21.00
+        assert ws2_neg["C11"].value == 0
+        print("  [OK] Lote aislado (1 nacional +100 € + 1 abono -100 €): Casilla 28=100,00 € | Aviso activo | |Base abonos|=100,00 € | |IVA abonos|=21,00 €")
 
         # Verificar también que un cuadro resumen con 10%/4% a 0,00 € NO genera falso multi-IVA
         inv_zero_summary = vf_app.heuristic_parse_spanish_invoice(
@@ -515,6 +541,71 @@ def run_all_tests():
         assert "Proveedor extranjero (no UE)" not in inv_lu_marketplace["motivo_fiscal"]
         print("  [OK] Anti falsos positivos: cuadro IVA 0,00 € -> Incluida 28/29 | Descuento/IRPF negativo -> Incluida 28/29 | Emisor LU + HK -> solo UE")
 
+        # === PRUEBAS NUEVAS SEGUNDA PASADA: IVA21+No sujeto, F+8 dígitos vs CIF real, abono con base negativa y total positivo ===
+        # A. Factura mixta IVA21 (sin '%') + línea NO SUJETO + número F+8 cifras
+        inv_mixed_iva21 = vf_app.heuristic_parse_spanish_invoice(
+            "CONCESIONARIO AUTOMOCION NORTE, S.L.\n"
+            "CIF: B91112204\n"
+            "Factura venta F26001234\n"
+            "Fecha factura febrero 9, 2026\n"
+            "IVA21\n7,381.92\n1,550.20\n"
+            "NO SUJETO\n55.70\n0.00\n"
+            "Total EUR IVA excl.\n7,437.62\n"
+            "Importe IVA\n1,550.20\n"
+            "Total EUR IVA incl.\n8,987.82\n"
+            "No sujeto: Artículo 7 LIVA",
+            "mixta_iva21_no_sujeto.pdf",
+        )
+        assert inv_mixed_iva21["num_factura"] == "F26001234", f"F+8 no extraído: {inv_mixed_iva21['num_factura']}"
+        assert inv_mixed_iva21["nif"] == "B91112204"
+        assert inv_mixed_iva21["base_imponible"] == 7437.62, f"base={inv_mixed_iva21['base_imponible']}"
+        assert inv_mixed_iva21["cuota_iva"] == 1550.20, f"iva={inv_mixed_iva21['cuota_iva']}"
+        assert inv_mixed_iva21["total"] == 8987.82, f"total={inv_mixed_iva21['total']}"
+        assert inv_mixed_iva21["incluida_303"] is False
+        assert inv_mixed_iva21["clasificacion_303"] == STATUS_REVIEW
+        assert "Factura mixta" in inv_mixed_iva21["motivo_fiscal"]
+
+        # B. Un CIF real que sí coincide con emisor o cliente NO se cuela como número de factura
+        inv_cif_collision = vf_app.heuristic_parse_spanish_invoice(
+            "COOPERATIVA AGRARIA GALICIA S.COOP.\n"
+            "CIF: F36123456\n"
+            "Cliente:\nEMPRESA CLIENTA S.L.\nCIF: B99887766\n"
+            "Factura: F36123456\n"
+            "Fecha: 10/11/2026\n"
+            "Base Imponible: 100,00\nIVA 21%: 21,00\nTotal Factura: 121,00",
+            "cif_real_no_factura.pdf",
+        )
+        assert inv_cif_collision["nif"] == "F36123456"
+        assert inv_cif_collision["num_factura"] == "REVISAR", f"CIF emisor se coló como num_factura: {inv_cif_collision['num_factura']}"
+
+        inv_client_cif_collision = vf_app.heuristic_parse_spanish_invoice(
+            "PROVEEDOR NORMAL S.L.\n"
+            "CIF: B12345678\n"
+            "Cliente:\nEMPRESA CLIENTA S.L.\nCIF: B99887766\n"
+            "Factura: B99887766\n"
+            "Fecha: 10/11/2026\n"
+            "Base Imponible: 100,00\nIVA 21%: 21,00\nTotal Factura: 121,00",
+            "cif_cliente_no_factura.pdf",
+        )
+        assert inv_client_cif_collision["num_factura"] == "REVISAR", f"CIF cliente se coló como num_factura: {inv_client_cif_collision['num_factura']}"
+
+        # C. Abono real donde base y cuota IVA son negativos pero el Total perdió el signo menos
+        inv_neg_base_pos_tot = vf_app.heuristic_parse_spanish_invoice(
+            "SUMINISTROS TECNOLOGICOS SUR, S.L.\n"
+            "CIF: B28112233\n"
+            "FACTURA Nº R-2026/099\n"
+            "Fecha: 28/11/2026\n"
+            "Base Imponible: -100,00\n"
+            "IVA 21%: -21,00\n"
+            "Total Factura: 121,00",
+            "abono_base_neg_total_pos.pdf",
+        )
+        assert inv_neg_base_pos_tot["incluida_303"] is False
+        assert inv_neg_base_pos_tot["es_abono"] is True
+        assert inv_neg_base_pos_tot["base_imponible"] == -100.00
+        assert inv_neg_base_pos_tot["cuota_iva"] == -21.00
+        print("  [OK] Segunda pasada: mixta IVA21+No sujeto (7437.62 / 1550.20 / 8987.82, F+8) | CIF emisor/cliente bloqueado | Abono base neg + total pos -> REVISAR")
+
         # === 4. LÍMITES Y SEGURIDAD DE POST /api/classify-invoices ===
         print("\n=== LÍMITES Y SEGURIDAD DE POST /api/classify-invoices ===")
         free_headers = {"X-Forwarded-For": "10.99.0.20"}
@@ -559,7 +650,7 @@ def run_all_tests():
         print(f"Casilla 28 (Base) -> API/Web: {api_summary['base_28']:.2f} € | Excel D9: {ws2_v['D9'].value:.2f} € | SUMIFS eval: {ev_b28:.2f} €")
         print(f"Casilla 29 (IVA)  -> API/Web: {api_summary['iva_29']:.2f} € | Excel E9: {ws2_v['E9'].value:.2f} € | SUMIFS eval: {ev_i29:.2f} €")
         print(f"Excluidas 28/29   -> API/Web: Base {api_summary['excluded_base']:.2f} €, IVA {api_summary['excluded_iva']:.2f} € | Excel D8/E8: Base {ws2_v['D8'].value:.2f} €, IVA {ws2_v['E8'].value:.2f} €")
-        print(f"Abonos excluidos  -> Conteo: {ws2_v['C10'].value} | Aviso B10: '{ws2_v['B10'].value}' | Base D10: {ws2_v['D10'].value:.2f} € | IVA E10: {ws2_v['E10'].value:.2f} €")
+        print(f"Abonos excluidos  -> Conteo: {ws2_v['C10'].value} (sin signo -: {ws2_v['C11'].value}) | Aviso B10: '{ws2_v['B10'].value}' | |Base| D10: {ws2_v['D10'].value:.2f} € | |IVA| E10: {ws2_v['E10'].value:.2f} €")
         print("\nALL MODELO 303 v5.3.3 TESTS PASSED!")
     finally:
         server.shutdown()

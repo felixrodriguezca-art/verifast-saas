@@ -837,16 +837,21 @@
       if (abonosBanner) {
         const abonos = extractedInvoices.filter(inv => inv.incluida_303 !== true && inv.es_abono === true);
         if (abonos.length > 0) {
-          const abBase = abonos.reduce((a, b) => a + Number(b.base_imponible || 0), 0);
-          const abIVA = abonos.reduce((a, b) => a + Number(b.cuota_iva || 0), 0);
+          const abBaseAbs = abonos.reduce((a, b) => a + Math.abs(Number(b.base_imponible || 0)), 0);
+          const abIVAAbs = abonos.reduce((a, b) => a + Math.abs(Number(b.cuota_iva || 0)), 0);
+          const unsignedCount = abonos.filter(
+            inv => Number(inv.base_imponible || 0) >= 0 && Number(inv.cuota_iva || 0) >= 0 && Number(inv.total || 0) >= 0
+          ).length;
           abonosBanner.classList.remove('hidden');
           if (abonosDetail) {
-            abonosDetail.textContent = abonos.length === 1
-              ? '(1 abono/rectificativa excluido de casillas 28 y 29)'
-              : `(${abonos.length} abonos/rectificativas excluidos de casillas 28 y 29)`;
+            const baseLabel = abonos.length === 1
+              ? '1 abono/rectificativa excluido'
+              : `${abonos.length} abonos/rectificativas excluidos`;
+            const unsLabel = unsignedCount > 0 ? ` · ${unsignedCount} sin signo negativo` : '';
+            abonosDetail.textContent = `(${baseLabel}${unsLabel})`;
           }
           if (abonosAmounts) {
-            abonosAmounts.textContent = `Base abonos: ${abBase.toFixed(2).replace('.', ',')} € · IVA abonos: ${abIVA.toFixed(2).replace('.', ',')} €`;
+            abonosAmounts.textContent = `Valor absoluto sin restar — |Base|: ${abBaseAbs.toFixed(2).replace('.', ',')} € · |IVA|: ${abIVAAbs.toFixed(2).replace('.', ',')} €`;
           }
         } else {
           abonosBanner.classList.add('hidden');

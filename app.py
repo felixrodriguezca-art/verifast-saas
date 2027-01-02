@@ -724,23 +724,33 @@ def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") ->
     for m in re.finditer(r"(?:recibo\s*n[º°.]?|p[óo]liza\s*n[º°.]?)\s*[:#.-]?\s*([A-Z0-9-]+)", norm_text, re.IGNORECASE):
         recibo_codes.add(re.sub(r"[-\s]", "", m.group(1).upper()))
 
+    inv_label_prefix_re = re.compile(
+        r"(?:n\.?\s*[º°]\.?\s*(?:de\s*)?factura|factura(?:\s+(?:venta|rectificativa|de\s+abono))?|abono\s+venta|fra\.?)\s*[:#.-]?\s*$",
+        re.IGNORECASE,
+    )
+
     def _extract_ids_from_text(src: str):
+        src_up = src.upper()
         l_cifs = []
-        for m in re.finditer(labeled_cif_pattern, src.upper()):
+        for m in re.finditer(labeled_cif_pattern, src_up):
             c = re.sub(r"[-\s]", "", m.group(1))
             if c not in recibo_codes and c not in l_cifs:
                 l_cifs.append(c)
         c_cifs = list(l_cifs)
-        for m in re.finditer(corp_cif_pattern, src.upper()):
+        for m in re.finditer(corp_cif_pattern, src_up):
             c = re.sub(r"[-\s]", "", m.group(1))
             if c in recibo_codes:
+                continue
+            # No capturar como CIF un código tipo F+8 dígitos que vaya justo detrás de "Nº factura" / "Factura venta"
+            prefix = src[max(0, m.start() - 32):m.start()]
+            if inv_label_prefix_re.search(prefix) and c not in l_cifs:
                 continue
             if c not in c_cifs:
                 c_cifs.append(c)
         if not l_cifs and len(c_cifs) > 1:
             c_cifs.sort(key=lambda c: 0 if c[0] in "ABEJUW" else 1)
         p_nifs = []
-        for m in re.finditer(person_nif_pattern, src.upper()):
+        for m in re.finditer(person_nif_pattern, src_up):
             p = re.sub(r"[-\s]", "", m.group(1))
             if p not in p_nifs:
                 p_nifs.append(p)
@@ -748,6 +758,7 @@ def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") ->
 
     explicit_cifs, explicit_pnifs = _extract_ids_from_text(explicit_emitter_text) if explicit_emitter_text else ([], [])
     emitter_cifs, emitter_pnifs = _extract_ids_from_text(emitter_text)
+    client_cifs, client_pnifs = _extract_ids_from_text("\n".join(client_lines)) if client_lines else ([], [])
     all_doc_cifs, all_doc_pnifs = _extract_ids_from_text(norm_text)
 
     # Detectar señales fiscales (extranjero UE/no-UE, intracomunitaria, ISP, DUA, bien de inversión, exenta)
@@ -884,22 +895,30 @@ def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") ->
         m = months_es.get(m_name.lower(), "01")
         fecha = f"{y}-{m}-{int(d):02d}"
 
-    # 5. Extraer Nº Factura real (soporta Nº, N.º, N°, N., NUM., NÚM., Nº., con/sin espacio o dos puntos)
+    # 5. Extraer Nº Factura real (soporta Nº, N.º, N°, N., NUM., NÚM., Nº., Factura venta, Abono venta, etc.)
     num_factura = ""
     num_marker = r"(?:n\.?\s*[º°]\.?|n[úu]m(?:ero)?\.?|no\.|n\.(?!\s*i\.?\s*f\b)|#)"
     inv_num_patterns = [
         rf"\b(?:factura(?:\s+(?:rectificativa|de\s+abono|simplificada))?|nota\s+de\s+abono|fra\.?)\s*{num_marker}\s*[:#.-]?\s*([A-Z0-9][A-Z0-9/_-]{{2,26}})",
         rf"(?:n[úu]mero\s+de\s+factura|{num_marker}\s*(?:de\s*)?factura|{num_marker}\s*(?:de\s*)?venta|invoice\s*(?:no\.?|number|#))\s*[:#.-]?\s*([A-Z0-9][A-Z0-9/_-]{{2,26}})",
+        r"\b(?:factura\s+venta|abono\s+venta)\s*[:#.-]?\s*([A-Z0-9][A-Z0-9/_-]{3,26})",
         r"\b(?:factura|fra\.?|serie)\s*[:#.-]?\s+([A-Z0-9][A-Z0-9/_-]{3,26})",
         rf"\brecibo\s*{num_marker}?\s*[:#.-]?\s*([A-Z0-9][A-Z0-9/_-]{{3,24}})",
     ]
-    blacklist_tokens = set(all_nifs) | {nif_proveedor, "2020", "2021", "2022", "2023", "2024", "2025", "2026", "2027"}
+    # Solo bloquear CIF/NIF reales del emisor o del cliente (NO descartar números de factura tipo F + 8 dígitos)
+    detected_party_ids = {nif_proveedor} | set(client_cifs) | set(client_pnifs) | set(foreign_emitter_ids)
+    if nif_proveedor and nif_proveedor != "REVISAR":
+        detected_party_ids.add(re.sub(r"[-\s.]", "", nif_proveedor.upper()))
+    for cid in list(emitter_cifs) + list(emitter_pnifs):
+        if cid and not re.match(r"^F\d{8}$", cid):
+            detected_party_ids.add(cid)
+    blacklist_tokens = detected_party_ids | {"2020", "2021", "2022", "2023", "2024", "2025", "2026", "2027"}
     for pat in inv_num_patterns:
         for m in re.finditer(pat, norm_text, re.IGNORECASE):
             cand = m.group(1).strip(" .,:;-_/")
             if not any(ch.isdigit() for ch in cand):
                 continue
-            if cand.upper() in blacklist_tokens:
+            if cand.upper() in blacklist_tokens or re.sub(r"[-\s.]", "", cand.upper()) in blacklist_tokens:
                 continue
             if re.match(r"^\d{2}[/.-]\d{2}[/.-]\d{4}$", cand) or re.match(r"^\d{4}[/.-]\d{2}[/.-]\d{2}$", cand):
                 continue
@@ -911,7 +930,7 @@ def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") ->
     if not num_factura:
         num_factura = "REVISAR"
 
-    # 6. Extraer importes y detectar correctamente operaciones exentas (0% IVA)
+    # 6. Extraer importes y detectar correctamente operaciones exentas (0% IVA), mixtas (IVA21 + No sujeto) y abonos
     def parse_euro_floats(s: str) -> list:
         vals = []
         for m in re.finditer(r"(?<!\d)(\d{1,3}(?:[.,]\d{3})*[.,]\d{2})(?!\d)\s*(?!%|€/\s*kWh|€/\s*d[íi]a|kWh)", s, re.IGNORECASE):
@@ -930,10 +949,11 @@ def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") ->
 
     all_amounts = parse_euro_floats(norm_text)
 
-    # Detectar importes negativos explícitos en totales/bases de factura (abonos / rectificativas),
-    # evitando confundir líneas de descuento negativo ('Descuento total: -15,00') o retención IRPF ('IRPF total: -67,50').
+    # Detectar importes negativos explícitos en totales/bases/IVA de factura (abonos / rectificativas),
+    # evitando confundir líneas de descuento negativo ('Descuento total: -15,00') o retención IRPF ('IRPF total: -67,50'),
+    # y SIN enmascarar un abono real donde base o cuota_iva sí vengan negativos aunque el total haya perdido el signo.
     explicit_invoice_total_matches = re.findall(
-        r"(?:total\s+factura|total\s+a\s+pagar|importe\s+total|total\s+con\s+iva|total\s+eur|total\s+euros|total\s*\(?€\)?|a\s+pagar)\s*[:€$]?\s*(-?)\s*(\d{1,3}(?:[.,]\d{3})*[.,]\d{2})",
+        r"(?:total\s+eur\s+iva\s+incl\.?|total\s+factura|total\s+a\s+pagar|importe\s+total|total\s+con\s+iva|total\s+en\s+eur|total\s+eur(?!\s+iva\s+excl)|total\s+euros|total\s*\(?€\)?|a\s+pagar)\s*[:€$]?\s*(-?)\s*(\d{1,3}(?:[.,]\d{3})*[.,]\d{2})",
         norm_text, re.IGNORECASE
     )
     generic_total_matches = []
@@ -950,26 +970,31 @@ def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") ->
     has_negative_explicit_total = any(sign == "-" for sign, _ in explicit_invoice_total_matches)
     has_positive_explicit_total = any(sign == "" for sign, _ in explicit_invoice_total_matches)
     has_negative_generic_total = any(sign == "-" for sign, _ in generic_total_matches)
-    has_positive_total = has_positive_explicit_total or any(sign == "" for sign, _ in generic_total_matches)
     has_negative_base = bool(re.search(
         r"(?:base\s+imponible|subtotal)\s*[:€$]?\s*-\s*\d{1,3}(?:[.,]\d{3})*[.,]\d{2}",
         norm_text, re.IGNORECASE
     ))
+    has_negative_iva = bool(re.search(
+        r"(?:cuota\s+iva|importe\s+iva|iva\s*\(?\s*\d{1,2}(?:[.,]00)?\s*%?\)?)\s*[:€$]?\s*-\s*\d{1,3}(?:[.,]\d{3})*[.,]\d{2}",
+        norm_text, re.IGNORECASE
+    ))
     is_negative_invoice = (
         has_negative_explicit_total
+        or has_negative_base
+        or has_negative_iva
         or (has_negative_generic_total and not has_positive_explicit_total)
-        or (has_negative_base and not has_positive_total)
     )
     if is_negative_invoice and "abono_rectificativa" not in fiscal_signals:
         fiscal_signals.append("abono_rectificativa")
 
-    # Detectar facturas con varios tipos de IVA simultáneos (ej. 21 % y 10 % a la vez)
+    # Detectar facturas con varios tipos de IVA simultáneos (ej. 21 % y 10 % a la vez) o mixtas (IVA21 + No sujeto)
     multi_vat_rates = detect_multiple_vat_rates(norm_text)
     is_multi_vat = len(multi_vat_rates) >= 2
     if is_multi_vat and "multi_vat" not in fiscal_signals:
         fiscal_signals.append("multi_vat")
+    is_mixed_no_sujeto = "mixed_vat_no_sujeto" in fiscal_signals
 
-    has_positive_spanish_rate = bool(re.search(r"\b(?:21(?:[.,]00)?|10(?:[.,]00)?|4(?:[.,]00)?)\s*%", norm_text))
+    has_positive_spanish_rate = bool(re.search(r"(?:\b(?:21(?:[.,]00)?|10(?:[.,]00)?|4(?:[.,]00)?)\s*%|\biva\s*(?:21|10|4)\b)", norm_text, re.IGNORECASE))
     has_explicit_zero_or_isp = bool(re.search(
         r"(?:\b(?:exent[ao]|sin\s+iva|no\s+sujet[ao]|reverse\s+charge|inversi[óo]n\s+del\s+sujeto\s+pasivo|"
         r"art[íi]culo\s+196\s+de\s+la\s+directiva|2006/112/cee|p[óo]liza|seguro|recibos?)\b|"
@@ -978,18 +1003,18 @@ def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") ->
     ))
     has_explicit_iva_word = bool(re.search(r"\b(?:iva|i\.v\.a\.)\b", norm_text, re.IGNORECASE))
 
-    if is_multi_vat:
-        # No inventar un único tipo ni un tipo medio cuando coexisten varios tipos de IVA
+    if is_multi_vat or is_mixed_no_sujeto:
+        # No inventar un único tipo ni un tipo medio cuando coexisten varios tipos de IVA o parte no sujeta
         tipo_iva = 0
     elif has_explicit_zero_or_isp and not has_positive_spanish_rate:
         tipo_iva = 0
     elif not has_positive_spanish_rate and not has_explicit_iva_word:
         tipo_iva = 0
-    elif re.search(r"\b21(?:[.,]00)?\s*%", norm_text):
+    elif re.search(r"(?:\b21(?:[.,]00)?\s*%|\biva\s*21\b)", norm_text, re.IGNORECASE):
         tipo_iva = 21
-    elif re.search(r"\b10(?:[.,]00)?\s*%", norm_text):
+    elif re.search(r"(?:\b10(?:[.,]00)?\s*%|\biva\s*10\b)", norm_text, re.IGNORECASE):
         tipo_iva = 10
-    elif re.search(r"\b4(?:[.,]00)?\s*%", norm_text):
+    elif re.search(r"(?:\b4(?:[.,]00)?\s*%|\biva\s*4\b)", norm_text, re.IGNORECASE):
         tipo_iva = 4
     else:
         tipo_iva = 21
@@ -1006,6 +1031,21 @@ def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") ->
     for _, raw_val in signed_total_matches:
         total_candidates.extend(parse_euro_floats(raw_val))
 
+    # Extraer también bloques etiquetados de Base IVA excl. e Importe IVA (p. ej. ERP con "Total EUR IVA excl." / "Importe IVA" / "Total EUR IVA incl.")
+    labeled_base_excl = []
+    for m in re.finditer(
+        r"(?:total\s+eur\s+iva\s+excl\.?|base\s+imponible\s+total|total\s+base\s+imponible)\s*[:€$]?\s*-?\s*(\d{1,3}(?:[.,]\d{3})*[.,]\d{2})",
+        norm_text, re.IGNORECASE
+    ):
+        labeled_base_excl.extend(parse_euro_floats(m.group(1)))
+
+    labeled_iva_amounts = []
+    for m in re.finditer(
+        r"(?:importe\s+iva|cuota\s+iva|total\s+iva)\s*[:€$]?\s*-?\s*(\d{1,3}(?:[.,]\d{3})*[.,]\d{2})",
+        norm_text, re.IGNORECASE
+    ):
+        labeled_iva_amounts.extend(parse_euro_floats(m.group(1)))
+
     non_rate_amounts = [v for v in all_amounts if v not in (21.0, 10.0, 4.0, 19.0, 15.0, 7.0)] or all_amounts
     max_doc_amount = max(non_rate_amounts) if non_rate_amounts else 0.0
 
@@ -1021,6 +1061,41 @@ def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") ->
             per_rate_ivas.extend(parse_euro_floats(m.group(1)))
         base_imponible = round(sum(per_rate_bases), 2) if len(per_rate_bases) >= 2 else 0.0
         cuota_iva = round(sum(per_rate_ivas), 2) if len(per_rate_ivas) >= 2 else 0.0
+        cuota_irpf = 0.0
+    elif is_mixed_no_sujeto:
+        # Factura mixta (parte con IVA21/IVA10/IVA4 + parte No sujeto / Exenta): leer base total, cuota IVA real y total real
+        total = max(total_candidates) if total_candidates else max_doc_amount
+        found_mixed = None
+        for b_c in labeled_base_excl:
+            for i_c in labeled_iva_amounts:
+                if abs(round(b_c + i_c, 2) - total) <= 0.05:
+                    found_mixed = (b_c, i_c, total)
+                    break
+            if found_mixed:
+                break
+        if not found_mixed and labeled_iva_amounts and total > 0:
+            for i_c in labeled_iva_amounts:
+                if 0 < i_c < total:
+                    found_mixed = (round(total - i_c, 2), i_c, total)
+                    break
+        if not found_mixed and labeled_base_excl and total > 0:
+            for b_c in labeled_base_excl:
+                if 0 < b_c <= total:
+                    found_mixed = (b_c, round(total - b_c, 2), total)
+                    break
+        if found_mixed:
+            base_imponible, cuota_iva, total = found_mixed
+        else:
+            # Fallback por búsqueda de terna (b + i == total) en los importes del documento
+            unique_desc = sorted(set(non_rate_amounts), reverse=True)
+            base_imponible, cuota_iva = total, 0.0
+            for b_c in unique_desc:
+                if b_c >= total:
+                    continue
+                rem = round(total - b_c, 2)
+                if any(abs(a - rem) <= 0.02 for a in all_amounts) and rem > 0:
+                    base_imponible, cuota_iva = b_c, rem
+                    break
         cuota_irpf = 0.0
     else:
         if tipo_iva > 0:
@@ -1076,7 +1151,7 @@ def heuristic_parse_spanish_invoice(text: str, filename: str = "factura.pdf") ->
     if "importacion_dua" in fiscal_signals and "dua" not in concepto.lower():
         concepto = f"Importación / DUA — {concepto}"
 
-    final_total = round(total, 2) if is_multi_vat else round(base_imponible + cuota_iva - cuota_irpf, 2)
+    final_total = round(total, 2) if (is_multi_vat or is_mixed_no_sujeto) else round(base_imponible + cuota_iva - cuota_irpf, 2)
 
     result = {
         "fecha": fecha,
@@ -1390,7 +1465,7 @@ class VeriFastHandler(BaseHTTPRequestHandler):
         elif clean_path == "/api/health":
             self._send_json({
                 "status": "ok",
-                "service": "VeriFast Fiscal Engine v5.3.3 (EU-Frankfurt)",
+                "service": "VeriFast Fiscal Engine v5.3.4 (EU-Frankfurt)",
                 "region": "eu-central-frankfurt",
             })
 
